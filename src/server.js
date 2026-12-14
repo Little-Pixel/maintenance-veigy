@@ -1,0 +1,496 @@
+import Fastify from 'fastify';
+import fastifyStatic from '@fastify/static';
+import fastifyCookie from '@fastify/cookie';
+import fastifyMultipart from '@fastify/multipart';
+import bcrypt from 'bcryptjs';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { db, audit, seedIfEmpty, PHOTO_DIR, DATA_DIR } from './db.js';
+import { dayKey, periodKey, weekKey, mondayOf, addDays, parseDay, monthKey } from '../public/js/period.js';
+import { exportXlsx } from './export.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = Number(process.env.PORT || 8090);
+const HOST = process.env.BIND || '127.0.0.1';
+const SECURE = process.env.COOKIE_SECURE !== '0';
+const SESSION_DAYS = 60;
+// Version = empreinte des fichiers du client : change à chaque mise à jour, ce qui renouvelle le cache hors ligne.
+const VERSION = (() => {
+  const hash = crypto.createHash('sha1');
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).forEach((e) => {
+    const f = path.join(d, e.name);
+    if (e.isDirectory()) walk(f); else hash.update(e.name).update(fs.readFileSync(f));
+  });
+  walk(path.join(ROOT, 'public'));
+  return hash.digest('hex').slice(0, 10);
+})();
+const SW = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8').replace('__VERSION__', VERSION);
+
+seedIfEmpty();
+
+const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'warn' }, bodyLimit: 2 * 1024 * 1024, trustProxy: true });
+await app.register(fastifyCookie);
+await app.register(fastifyMultipart, { limits: { fileSize: 8 * 1024 * 1024, files: 1 } });
+await app.register(fastifyStatic, { root: path.join(ROOT, 'public'), index: 'index.html', setHeaders(res, p) {
+  if (/sw\.js$|index\.html$|manifest/.test(p)) res.setHeader('Cache-Control', 'no-cache');
+} });
+
+const ROLE_RANK = { tech: 1, manager: 2, admin: 3 };
+const now = () => new Date();
+const iso = (d = now()) => d.toISOString();
+const uuidOk = (u) => typeof u === 'string' && /^[0-9a-f-]{16,40}$/i.test(u);
+const num = (v) => (v === '' || v === null || v === undefined || Number.isNaN(Number(v)) ? null : Number(v));
+const fr = (v) => String(v).replace('.', ',');
+const str = (v, max = 2000) => String(v ?? '').trim().slice(0, max);
+class HttpError extends Error { constructor(code, msg) { super(msg); this.statusCode = code; } }
+const fail = (code, msg) => { throw new HttpError(code, msg); };
+
+app.setErrorHandler((err, req, reply) => {
+  const code = err.statusCode || 500;
+  if (code >= 500) req.log.error(err);
+  reply.code(code).send({ error: code >= 500 ? 'Erreur serveur' : err.message });
+});
+
+// ------------------------------------------------------------------ sessions
+function userFromReq(req) {
+  const t = req.cookies.mt_session;
+  if (!t) return null;
+  const s = db.prepare('SELECT s.*, u.id uid, u.login, u.name, u.initials, u.role, u.must_change, u.active FROM sessions s JOIN users u ON u.id = s.user_id WHERE token = ?').get(t);
+  if (!s || s.expires_at < Date.now() || !s.active) return null;
+  if (s.expires_at - Date.now() < (SESSION_DAYS - 1) * 86400000) {
+    db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(Date.now() + SESSION_DAYS * 86400000, t);
+  }
+  return { id: s.uid, login: s.login, name: s.name, initials: s.initials, role: s.role, must_change: !!s.must_change };
+}
+function guard(minRole = 'tech', { allowMustChange = false } = {}) {
+  return async (req) => {
+    if (req.method !== 'GET' && !/json|multipart/.test(req.headers['content-type'] || '') && req.headers['x-requested-with'] !== 'mt') fail(400, 'Requête refusée');
+    const u = userFromReq(req);
+    if (!u) fail(401, 'Session expirée, reconnecte-toi.');
+    if (u.must_change && !allowMustChange) fail(403, 'Mot de passe à changer');
+    if (ROLE_RANK[u.role] < ROLE_RANK[minRole]) fail(403, 'Accès réservé');
+    req.user = u;
+  };
+}
+const tech = guard('tech'), manager = guard('manager'), admin = guard('admin');
+function setSession(reply, userId, ua) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  db.prepare('INSERT INTO sessions (token, user_id, expires_at, user_agent) VALUES (?,?,?,?)').run(token, userId, Date.now() + SESSION_DAYS * 86400000, str(ua, 200));
+  reply.setCookie('mt_session', token, { path: '/', httpOnly: true, sameSite: 'strict', secure: SECURE, maxAge: SESSION_DAYS * 86400 });
+}
+
+// Anti force brute : 8 essais / 15 min par identifiant + IP.
+const attempts = new Map();
+function throttle(key) {
+  const t = Date.now(), a = (attempts.get(key) || []).filter((x) => t - x < 15 * 60000);
+  if (a.length >= 8) fail(429, 'Trop de tentatives, réessaie dans 15 minutes.');
+  a.push(t); attempts.set(key, a);
+}
+
+app.get('/sw.js', async (req, reply) => reply.type('application/javascript').header('Cache-Control', 'no-cache').send(SW));
+app.get('/robots.txt', async (req, reply) => reply.type('text/plain').send('User-agent: *\nDisallow: /\n'));
+// Lien de téléchargement temporaire créé par « deploy/backup.sh --lien » (fichier supprimé au bout de 30 min).
+app.get('/sauvegarde/:f', async (req, reply) => {
+  const f = req.params.f;
+  if (!/^dl-[A-Za-z0-9]{16,}\.tar\.gz$/.test(f) || !fs.existsSync(path.join(DATA_DIR, f))) return reply.code(404).send('Introuvable');
+  reply.header('Content-Disposition', 'attachment; filename="maintenance-sauvegarde.tar.gz"').type('application/gzip');
+  return fs.createReadStream(path.join(DATA_DIR, f));
+});
+app.get('/update.json', async (req, reply) => {
+  try { return reply.type('application/json').header('Cache-Control', 'no-cache').send(fs.readFileSync(path.join(DATA_DIR, 'update.json'))); }
+  catch { return { state: 'inconnu' }; }
+});
+app.get('/api/health', async () => ({ ok: true, version: VERSION }));
+
+app.post('/api/login', async (req, reply) => {
+  const login = str(req.body?.login, 64), pass = String(req.body?.password ?? '');
+  throttle(`${login.toLowerCase()}|${req.ip}`);
+  const u = db.prepare('SELECT * FROM users WHERE login = ? AND active = 1').get(login);
+  if (!u || !bcrypt.compareSync(pass, u.pass_hash)) fail(401, 'Identifiant ou mot de passe incorrect.');
+  attempts.delete(`${login.toLowerCase()}|${req.ip}`);
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+  setSession(reply, u.id, req.headers['user-agent']);
+  audit(u.id, 'connexion');
+  return { ok: true, must_change: !!u.must_change };
+});
+app.post('/api/logout', async (req, reply) => {
+  if (req.cookies.mt_session) db.prepare('DELETE FROM sessions WHERE token = ?').run(req.cookies.mt_session);
+  reply.clearCookie('mt_session', { path: '/' });
+  return { ok: true };
+});
+app.post('/api/password', { preHandler: guard('tech', { allowMustChange: true }) }, async (req) => {
+  const { current, next } = req.body || {};
+  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!bcrypt.compareSync(String(current ?? ''), u.pass_hash)) fail(400, 'Mot de passe actuel incorrect.');
+  if (typeof next !== 'string' || next.length < 8) fail(400, 'Le nouveau mot de passe doit faire au moins 8 caractères.');
+  if (next === current) fail(400, "Choisis un mot de passe différent de l'actuel.");
+  db.prepare('UPDATE users SET pass_hash = ?, must_change = 0 WHERE id = ?').run(bcrypt.hashSync(next, 10), u.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').run(u.id, req.cookies.mt_session);
+  audit(u.id, 'mot de passe changé');
+  return { ok: true };
+});
+
+// ------------------------------------------------------------------ référentiel
+function config() {
+  const points = db.prepare('SELECT * FROM points WHERE active = 1 ORDER BY sort, code').all();
+  const checklists = db.prepare('SELECT * FROM checklists WHERE active = 1 ORDER BY sort, name').all();
+  const items = db.prepare('SELECT i.* FROM checklist_items i JOIN checklists c ON c.id = i.checklist_id WHERE i.active = 1 AND c.active = 1 ORDER BY i.sort, i.id').all();
+  for (const c of checklists) c.items = items.filter((i) => i.checklist_id === c.id);
+  return { points, checklists };
+}
+app.get('/api/bootstrap', { preHandler: guard('tech', { allowMustChange: true }) }, async (req) => ({
+  me: req.user, version: VERSION, server_time: iso(), ...config(),
+}));
+
+// État d'avancement pour une date : ce qui est fait dans la période courante de chaque tâche.
+function statusFor(d) {
+  const day = dayKey(d), mon = mondayOf(d), week = weekKey(d), month = monthKey(d);
+  const weekStart = dayKey(mon), weekEnd = dayKey(addDays(mon, 6));
+  const monthStart = `${month}-01`, monthEnd = `${month}-31`;
+  const readings = db.prepare(`SELECT r.id, r.uuid, r.point_id, r.value, r.out_of_range, r.taken_at, r.day, u.initials
+    FROM readings r JOIN users u ON u.id = r.user_id
+    WHERE r.voided_by IS NULL AND r.day BETWEEN ? AND ? ORDER BY r.taken_at`).all(weekStart < monthStart ? weekStart : monthStart, weekEnd > monthEnd ? weekEnd : monthEnd);
+  const runs = db.prepare(`SELECT r.id, r.uuid, r.checklist_id, r.period, r.done_at, r.nok_count, r.validated_at, u.initials
+    FROM runs r JOIN users u ON u.id = r.user_id WHERE r.period IN (?,?,?) OR (r.period BETWEEN ? AND ?)`).all(day, week, month, weekStart, weekEnd);
+  return { day, week, month, weekStart, readings, runs };
+}
+app.get('/api/status', { preHandler: tech }, async (req) => {
+  const d = req.query.day ? parseDay(String(req.query.day)) : now();
+  return statusFor(d);
+});
+
+// ------------------------------------------------------------------ synchronisation (idempotente par uuid)
+const insReading = db.prepare(`INSERT OR IGNORE INTO readings (uuid, point_id, value, min, max, out_of_range, comment, user_id, taken_at, day)
+  VALUES (@uuid,@point_id,@value,@min,@max,@out_of_range,@comment,@user_id,@taken_at,@day)`);
+const insAnomaly = db.prepare(`INSERT OR IGNORE INTO anomalies (uuid, title, description, zone, priority, source, source_ref, photo, created_by, created_at)
+  VALUES (@uuid,@title,@description,@zone,@priority,@source,@source_ref,@photo,@created_by,@created_at)`);
+const insRun = db.prepare(`INSERT OR IGNORE INTO runs (uuid, checklist_id, period, user_id, started_at, done_at, comment, nok_count)
+  VALUES (@uuid,@checklist_id,@period,@user_id,@started_at,@done_at,@comment,@nok_count)`);
+const insAnswer = db.prepare(`INSERT INTO run_answers (run_id, item_id, label, status, value, comment, photo) VALUES (?,?,?,?,?,?,?)`);
+
+function clientTime(v) {
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return now();
+  if (d.getTime() > Date.now() + 10 * 60000) return now(); // horloge du téléphone en avance
+  return d;
+}
+function photoRef(p) { return uuidOk(p) && db.prepare('SELECT 1 FROM photos WHERE uuid = ?').get(p) ? p : null; }
+function derivedUuid(base, suffix) { return crypto.createHash('sha1').update(base + suffix).digest('hex').slice(0, 32); }
+
+app.post('/api/sync', { preHandler: tech }, async (req) => {
+  const body = req.body || {}, uid = req.user.id, accepted = [], rejected = [];
+  const tx = db.transaction(() => {
+    for (const r of (body.readings || []).slice(0, 500)) {
+      try {
+        if (!uuidOk(r.uuid)) fail(400, 'uuid');
+        const p = db.prepare('SELECT * FROM points WHERE id = ?').get(r.point_id);
+        if (!p) fail(400, 'Point inconnu');
+        const value = num(r.value); if (value === null || value < -50 || value > 120) fail(400, 'Valeur invalide');
+        const t = clientTime(r.taken_at);
+        const oor = (p.min !== null && value < p.min) || (p.max !== null && value > p.max) ? 1 : 0;
+        const res = insReading.run({ uuid: r.uuid, point_id: p.id, value, min: p.min, max: p.max, out_of_range: oor, comment: str(r.comment), user_id: uid, taken_at: iso(t), day: dayKey(t) });
+        if (res.changes && oor) {
+          const lim = p.min !== null && value < p.min ? `min ${fr(p.min)} °C` : `max ${fr(p.max)} °C`;
+          insAnomaly.run({ uuid: derivedUuid(r.uuid, 'a'), title: `${p.code} ${p.label} : ${fr(value)} °C (${lim})`, description: str(r.comment), zone: p.zone, priority: 'haute', source: 'température', source_ref: r.uuid, photo: photoRef(r.photo), created_by: uid, created_at: iso(t) });
+        }
+        accepted.push(r.uuid);
+      } catch (e) { rejected.push({ uuid: r.uuid, error: e.message }); }
+    }
+    for (const a of (body.anomalies || []).slice(0, 200)) {
+      try {
+        if (!uuidOk(a.uuid)) fail(400, 'uuid');
+        if (!str(a.title)) fail(400, 'Titre manquant');
+        insAnomaly.run({ uuid: a.uuid, title: str(a.title, 200), description: str(a.description), zone: str(a.zone, 100), priority: ['basse', 'normale', 'haute', 'urgente'].includes(a.priority) ? a.priority : 'normale', source: 'manuel', source_ref: null, photo: photoRef(a.photo), created_by: uid, created_at: iso(clientTime(a.created_at)) });
+        accepted.push(a.uuid);
+      } catch (e) { rejected.push({ uuid: a.uuid, error: e.message }); }
+    }
+    for (const r of (body.runs || []).slice(0, 100)) {
+      try {
+        if (!uuidOk(r.uuid)) fail(400, 'uuid');
+        if (db.prepare('SELECT 1 FROM runs WHERE uuid = ?').get(r.uuid)) { accepted.push(r.uuid); continue; }
+        const c = db.prepare('SELECT * FROM checklists WHERE id = ?').get(r.checklist_id);
+        if (!c) fail(400, 'Liste inconnue');
+        const t = clientTime(r.done_at);
+        const items = new Map(db.prepare('SELECT * FROM checklist_items WHERE checklist_id = ?').all(c.id).map((i) => [i.id, i]));
+        const answers = [];
+        for (const a of r.answers || []) {
+          const it = items.get(Number(a.item_id)); if (!it) continue;
+          let status = a.status, value = str(a.value, 500);
+          if (it.type === 'check') { if (!['ok', 'nok', 'na'].includes(status)) fail(400, `Réponse manquante : ${it.label}`); value = ''; }
+          else if (it.type === 'number') {
+            const v = num(value);
+            if (v === null) status = 'na';
+            else status = (it.min !== null && v < it.min) || (it.max !== null && v > it.max) ? 'nok' : 'value';
+          } else status = value ? 'value' : 'na';
+          answers.push({ it, status, value, comment: str(a.comment), photo: photoRef(a.photo) });
+        }
+        const nok = answers.filter((a) => a.status === 'nok');
+        const run = insRun.run({ uuid: r.uuid, checklist_id: c.id, period: periodKey(c.frequency, t), user_id: uid, started_at: r.started_at ? iso(clientTime(r.started_at)) : null, done_at: iso(t), comment: str(r.comment), nok_count: nok.length });
+        for (const a of answers) insAnswer.run(run.lastInsertRowid, a.it.id, a.it.label, a.status, a.value, a.comment, a.photo);
+        for (const a of nok) {
+          const detail = a.it.type === 'number' ? ` : ${fr(a.value)} ${a.it.unit}`.trimEnd() : '';
+          insAnomaly.run({ uuid: derivedUuid(r.uuid, `i${a.it.id}`), title: `${a.it.label}${detail}`, description: a.comment, zone: a.it.section || c.name, priority: 'normale', source: c.name, source_ref: r.uuid, photo: a.photo, created_by: uid, created_at: iso(t) });
+        }
+        accepted.push(r.uuid);
+      } catch (e) { rejected.push({ uuid: r.uuid, error: e.message }); }
+    }
+  });
+  tx();
+  return { accepted, rejected, status: statusFor(now()) };
+});
+
+// ------------------------------------------------------------------ photos
+app.post('/api/photos', { preHandler: tech }, async (req) => {
+  const part = await req.file();
+  if (!part) fail(400, 'Aucun fichier');
+  const id = String(part.fields.uuid?.value || '');
+  if (!uuidOk(id)) fail(400, 'uuid');
+  if (!/^image\/(jpeg|png|webp)$/.test(part.mimetype)) fail(400, 'Format non supporté');
+  const buf = await part.toBuffer();
+  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8, isPng = buf[0] === 0x89 && buf[1] === 0x50, isWebp = buf.slice(8, 12).toString() === 'WEBP';
+  if (!isJpeg && !isPng && !isWebp) fail(400, 'Fichier image invalide');
+  const file = path.join(PHOTO_DIR, `${id}.img`);
+  if (!fs.existsSync(file)) {
+    fs.writeFileSync(file, buf);
+    db.prepare('INSERT OR IGNORE INTO photos (uuid, user_id, bytes) VALUES (?,?,?)').run(id, req.user.id, buf.length);
+  }
+  return { ok: true };
+});
+app.get('/api/photos/:id', { preHandler: tech }, async (req, reply) => {
+  const id = req.params.id;
+  if (!uuidOk(id)) fail(404, 'Introuvable');
+  const file = path.join(PHOTO_DIR, `${id}.img`);
+  if (!fs.existsSync(file)) fail(404, 'Introuvable');
+  const buf = fs.readFileSync(file);
+  const type = buf[0] === 0x89 ? 'image/png' : buf.slice(8, 12).toString() === 'WEBP' ? 'image/webp' : 'image/jpeg';
+  reply.header('Cache-Control', 'private, max-age=31536000, immutable').type(type);
+  return buf;
+});
+
+// ------------------------------------------------------------------ consultation
+app.get('/api/readings', { preHandler: tech }, async (req) => {
+  const from = str(req.query.from, 10) || dayKey(addDays(now(), -30)), to = str(req.query.to, 10) || dayKey();
+  const pid = num(req.query.point);
+  return db.prepare(`SELECT r.*, u.initials, u.name user_name, p.code, p.label, v.name voided_name FROM readings r
+    JOIN users u ON u.id = r.user_id JOIN points p ON p.id = r.point_id LEFT JOIN users v ON v.id = r.voided_by
+    WHERE r.day BETWEEN ? AND ? AND (? IS NULL OR r.point_id = ?) ORDER BY r.taken_at DESC LIMIT 2000`).all(from, to, pid, pid);
+});
+app.post('/api/readings/:id/void', { preHandler: manager }, async (req) => {
+  const reason = str(req.body?.reason, 300);
+  if (!reason) fail(400, "Indique le motif de l'annulation.");
+  const r = db.prepare('UPDATE readings SET voided_by = ?, voided_reason = ? WHERE id = ? AND voided_by IS NULL').run(req.user.id, reason, req.params.id);
+  if (!r.changes) fail(404, 'Relevé introuvable ou déjà annulé');
+  audit(req.user.id, 'relevé annulé', { id: req.params.id, reason });
+  return { ok: true };
+});
+
+app.get('/api/runs', { preHandler: tech }, async (req) => {
+  const from = str(req.query.from, 10) || dayKey(addDays(now(), -30)), to = str(req.query.to, 10) || dayKey();
+  const where = ['substr(r.done_at,1,10) BETWEEN ? AND ?'], args = [from, to];
+  if (req.query.pending === '1') where.push('r.validated_at IS NULL');
+  if (num(req.query.checklist)) { where.push('r.checklist_id = ?'); args.push(num(req.query.checklist)); }
+  return db.prepare(`SELECT r.*, c.name checklist, c.frequency, u.initials, u.name user_name, v.name validated_name FROM runs r
+    JOIN checklists c ON c.id = r.checklist_id JOIN users u ON u.id = r.user_id LEFT JOIN users v ON v.id = r.validated_by
+    WHERE ${where.join(' AND ')} ORDER BY r.done_at DESC LIMIT 1000`).all(...args);
+});
+app.get('/api/runs/:id', { preHandler: tech }, async (req) => {
+  const r = db.prepare(`SELECT r.*, c.name checklist, c.frequency, u.name user_name, u.initials, v.name validated_name FROM runs r
+    JOIN checklists c ON c.id = r.checklist_id JOIN users u ON u.id = r.user_id LEFT JOIN users v ON v.id = r.validated_by WHERE r.id = ? OR r.uuid = ?`).get(req.params.id, req.params.id);
+  if (!r) fail(404, 'Introuvable');
+  r.answers = db.prepare(`SELECT a.*, i.section, i.type, i.unit FROM run_answers a JOIN checklist_items i ON i.id = a.item_id WHERE a.run_id = ? ORDER BY i.sort, i.id`).all(r.id);
+  return r;
+});
+app.post('/api/runs/:id/validate', { preHandler: manager }, async (req) => {
+  const r = db.prepare("UPDATE runs SET validated_by = ?, validated_at = ?, validation_comment = ? WHERE id = ? AND validated_at IS NULL").run(req.user.id, iso(), str(req.body?.comment, 500), req.params.id);
+  if (!r.changes) fail(404, 'Déjà validé ou introuvable');
+  audit(req.user.id, 'ronde validée', { id: req.params.id });
+  return { ok: true };
+});
+app.post('/api/runs/validate-many', { preHandler: manager }, async (req) => {
+  const ids = (req.body?.ids || []).map(Number).filter(Boolean).slice(0, 500);
+  const st = db.prepare('UPDATE runs SET validated_by = ?, validated_at = ? WHERE id = ? AND validated_at IS NULL AND nok_count = 0');
+  let n = 0; db.transaction(() => { for (const id of ids) n += st.run(req.user.id, iso(), id).changes; })();
+  audit(req.user.id, 'rondes validées', { n });
+  return { ok: true, validated: n };
+});
+
+app.get('/api/anomalies', { preHandler: tech }, async (req) => {
+  const st = req.query.status === 'toutes' ? '' : req.query.status === 'clôturée' ? "WHERE a.status = 'clôturée'" : "WHERE a.status <> 'clôturée'";
+  return db.prepare(`SELECT a.*, u.name created_name, u.initials, c.name closed_name FROM anomalies a JOIN users u ON u.id = a.created_by LEFT JOIN users c ON c.id = a.closed_by
+    ${st} ORDER BY CASE a.priority WHEN 'urgente' THEN 0 WHEN 'haute' THEN 1 WHEN 'normale' THEN 2 ELSE 3 END, a.created_at DESC LIMIT 500`).all();
+});
+app.get('/api/anomalies/:id', { preHandler: tech }, async (req) => {
+  const a = db.prepare(`SELECT a.*, u.name created_name, c.name closed_name FROM anomalies a JOIN users u ON u.id = a.created_by LEFT JOIN users c ON c.id = a.closed_by WHERE a.id = ?`).get(req.params.id);
+  if (!a) fail(404, 'Introuvable');
+  a.notes = db.prepare('SELECT n.*, u.name user_name FROM anomaly_notes n JOIN users u ON u.id = n.user_id WHERE anomaly_id = ? ORDER BY n.at').all(a.id);
+  return a;
+});
+app.post('/api/anomalies/:id/note', { preHandler: tech }, async (req) => {
+  const a = db.prepare('SELECT * FROM anomalies WHERE id = ?').get(req.params.id);
+  if (!a) fail(404, 'Introuvable');
+  const text = str(req.body?.text), status = req.body?.status;
+  const photo = photoRef(req.body?.photo);
+  if (status === 'clôturée') {
+    if (!text) fail(400, 'Décris ce qui a été fait pour clôturer.');
+    db.prepare("UPDATE anomalies SET status = 'clôturée', closed_by = ?, closed_at = ?, closure_note = ?, closure_photo = ? WHERE id = ?").run(req.user.id, iso(), text, photo, a.id);
+  } else if (status === 'en cours' || status === 'ouverte') {
+    db.prepare('UPDATE anomalies SET status = ?, closed_by = NULL, closed_at = NULL WHERE id = ?').run(status, a.id);
+  } else if (!text) fail(400, 'Note vide');
+  db.prepare('INSERT INTO anomaly_notes (anomaly_id, user_id, text, status, at) VALUES (?,?,?,?,?)').run(a.id, req.user.id, text || `Statut : ${status}`, status || null, iso());
+  return { ok: true };
+});
+
+// ------------------------------------------------------------------ tableau de bord
+app.get('/api/dashboard', { preHandler: manager }, async () => {
+  const d = now(), st = statusFor(d), cfg = config();
+  const from = dayKey(addDays(d, -29));
+  const daily = db.prepare(`SELECT day, COUNT(*) n, SUM(out_of_range) oor FROM readings WHERE voided_by IS NULL AND day >= ? GROUP BY day`).all(from);
+  const oor = db.prepare(`SELECT r.*, p.code, p.label, u.initials FROM readings r JOIN points p ON p.id = r.point_id JOIN users u ON u.id = r.user_id
+    WHERE r.voided_by IS NULL AND r.out_of_range = 1 AND r.day >= ? ORDER BY r.taken_at DESC LIMIT 20`).all(dayKey(addDays(d, -7)));
+  const pending = db.prepare('SELECT COUNT(*) n FROM runs WHERE validated_at IS NULL').get().n;
+  const anomalies = db.prepare(`SELECT priority, COUNT(*) n FROM anomalies WHERE status <> 'clôturée' GROUP BY priority`).all();
+  const oldest = db.prepare(`SELECT id, title, created_at, priority FROM anomalies WHERE status <> 'clôturée' ORDER BY created_at LIMIT 5`).all();
+  // Taux de réalisation des 4 dernières semaines (relevés + listes)
+  const weeks = [];
+  for (let i = 3; i >= 0; i--) {
+    const mon = mondayOf(addDays(d, -7 * i)), wk = weekKey(mon), ws = dayKey(mon), we = dayKey(addDays(mon, 6));
+    const lastDay = i === 0 ? dayKey(d) : we;
+    const nDays = Math.round((parseDay(lastDay) - parseDay(ws)) / 86400000) + 1;
+    let expected = 0, done = 0;
+    for (const p of cfg.points) {
+      if (p.frequency === 'daily') {
+        expected += nDays;
+        done += db.prepare('SELECT COUNT(DISTINCT day) n FROM readings WHERE point_id = ? AND voided_by IS NULL AND day BETWEEN ? AND ?').get(p.id, ws, lastDay).n;
+      } else if (p.frequency === 'weekly') {
+        expected += 1; done += db.prepare('SELECT COUNT(*) > 0 n FROM readings WHERE point_id = ? AND voided_by IS NULL AND day BETWEEN ? AND ?').get(p.id, ws, we).n;
+      }
+    }
+    for (const c of cfg.checklists) {
+      if (c.frequency === 'daily') {
+        expected += nDays;
+        done += db.prepare('SELECT COUNT(DISTINCT period) n FROM runs WHERE checklist_id = ? AND period BETWEEN ? AND ?').get(c.id, ws, lastDay).n;
+      } else if (c.frequency === 'weekly') {
+        expected += 1; done += db.prepare('SELECT COUNT(*) > 0 n FROM runs WHERE checklist_id = ? AND period = ?').get(c.id, wk).n;
+      }
+    }
+    weeks.push({ week: wk, start: ws, expected, done });
+  }
+  return { status: st, ...cfg, daily, oor, pending, anomalies, oldest, weeks };
+});
+
+// ------------------------------------------------------------------ exports Excel
+app.get('/api/export', { preHandler: manager }, async (req, reply) => {
+  const from = str(req.query.from, 10) || dayKey(addDays(now(), -30)), to = str(req.query.to, 10) || dayKey();
+  const buf = await exportXlsx(from, to);
+  audit(req.user.id, 'export', { from, to });
+  reply.header('Content-Disposition', `attachment; filename="registre-maintenance_${from}_${to}.xlsx"`)
+    .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  return buf;
+});
+
+// ------------------------------------------------------------------ administration
+const ROLES = ['tech', 'manager', 'admin'];
+function tempPassword() {
+  const w = 'abcdefghjkmnpqrstuvwxyz23456789';
+  return Array.from(crypto.randomBytes(10), (b) => w[b % w.length]).join('').replace(/(.{5})(.{5})/, '$1-$2');
+}
+app.get('/api/admin/users', { preHandler: admin }, async () =>
+  db.prepare(`SELECT u.id, u.login, u.name, u.initials, u.role, u.active, u.must_change, u.created_at,
+    (SELECT MAX(at) FROM audit a WHERE a.user_id = u.id AND a.action = 'connexion') last_login FROM users u ORDER BY u.active DESC, u.name`).all());
+app.post('/api/admin/users', { preHandler: admin }, async (req) => {
+  const b = req.body || {};
+  const login = str(b.login, 40).toLowerCase(), name = str(b.name, 80), initials = str(b.initials, 4).toUpperCase();
+  if (!/^[a-z0-9._-]{2,40}$/.test(login)) fail(400, 'Identifiant : lettres minuscules, chiffres, point ou tiret.');
+  if (!name || !initials) fail(400, 'Nom et initiales obligatoires.');
+  if (!ROLES.includes(b.role)) fail(400, 'Rôle invalide');
+  if (db.prepare('SELECT 1 FROM users WHERE login = ?').get(login)) fail(400, 'Cet identifiant existe déjà.');
+  const temp = tempPassword();
+  db.prepare('INSERT INTO users (login, name, initials, role, pass_hash, must_change) VALUES (?,?,?,?,?,1)').run(login, name, initials, b.role, bcrypt.hashSync(temp, 10));
+  audit(req.user.id, 'compte créé', { login, role: b.role });
+  return { ok: true, temp_password: temp };
+});
+app.put('/api/admin/users/:id', { preHandler: admin }, async (req) => {
+  const b = req.body || {}, u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+  if (!u) fail(404, 'Introuvable');
+  const role = ROLES.includes(b.role) ? b.role : u.role, active = b.active === undefined ? u.active : b.active ? 1 : 0;
+  if (u.id === req.user.id && (role !== 'admin' || !active)) fail(400, 'Tu ne peux pas retirer tes propres droits admin.');
+  db.prepare('UPDATE users SET name = ?, initials = ?, role = ?, active = ? WHERE id = ?').run(str(b.name, 80) || u.name, str(b.initials, 4).toUpperCase() || u.initials, role, active, u.id);
+  if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  audit(req.user.id, 'compte modifié', { login: u.login, role, active });
+  return { ok: true };
+});
+app.post('/api/admin/users/:id/reset', { preHandler: admin }, async (req) => {
+  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+  if (!u) fail(404, 'Introuvable');
+  const temp = tempPassword();
+  db.prepare('UPDATE users SET pass_hash = ?, must_change = 1 WHERE id = ?').run(bcrypt.hashSync(temp, 10), u.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  audit(req.user.id, 'mot de passe réinitialisé', { login: u.login });
+  return { ok: true, temp_password: temp };
+});
+
+app.get('/api/admin/config', { preHandler: admin }, async () => {
+  const points = db.prepare('SELECT * FROM points ORDER BY active DESC, sort, code').all();
+  const checklists = db.prepare('SELECT * FROM checklists ORDER BY active DESC, sort, name').all();
+  const items = db.prepare('SELECT * FROM checklist_items ORDER BY sort, id').all();
+  for (const c of checklists) c.items = items.filter((i) => i.checklist_id === c.id);
+  return { points, checklists };
+});
+const FREQS = ['daily', 'weekly', 'monthly'];
+function dueDayFor(freq, v) { const n = Math.round(num(v) || 1); return freq === 'weekly' ? Math.min(7, Math.max(1, n)) : freq === 'monthly' ? Math.min(31, Math.max(1, n)) : 1; }
+app.post('/api/admin/points', { preHandler: admin }, async (req) => {
+  const b = req.body || {};
+  const f = FREQS.includes(b.frequency) ? b.frequency : 'daily';
+  const row = { code: str(b.code, 12), label: str(b.label, 120), zone: str(b.zone, 80), kind: str(b.kind, 40) || 'ECS', frequency: f, due_day: dueDayFor(f, b.due_day),
+    min: num(b.min), max: num(b.max), instruction: str(b.instruction, 500), sort: Math.round(num(b.sort) || 0), active: b.active === false ? 0 : 1 };
+  if (!row.code || !row.label) fail(400, 'Code et libellé obligatoires.');
+  if (row.min !== null && row.max !== null && row.min > row.max) fail(400, 'Le minimum dépasse le maximum.');
+  if (b.id) db.prepare(`UPDATE points SET code=@code,label=@label,zone=@zone,kind=@kind,frequency=@frequency,due_day=@due_day,min=@min,max=@max,instruction=@instruction,sort=@sort,active=@active WHERE id=@id`).run({ ...row, id: b.id });
+  else row.id = db.prepare(`INSERT INTO points (code,label,zone,kind,frequency,due_day,min,max,instruction,sort,active) VALUES (@code,@label,@zone,@kind,@frequency,@due_day,@min,@max,@instruction,@sort,@active)`).run(row).lastInsertRowid;
+  audit(req.user.id, 'point enregistré', row);
+  return { ok: true, id: b.id || row.id };
+});
+app.post('/api/admin/checklists', { preHandler: admin }, async (req) => {
+  const b = req.body || {};
+  const f = FREQS.includes(b.frequency) ? b.frequency : 'daily';
+  const row = { name: str(b.name, 120), description: str(b.description, 500), frequency: f, due_day: dueDayFor(f, b.due_day), sort: Math.round(num(b.sort) || 0), active: b.active === false ? 0 : 1 };
+  if (!row.name) fail(400, 'Nom obligatoire.');
+  const items = Array.isArray(b.items) ? b.items : [];
+  let id = b.id;
+  db.transaction(() => {
+    if (id) db.prepare('UPDATE checklists SET name=@name,description=@description,frequency=@frequency,due_day=@due_day,sort=@sort,active=@active WHERE id=@id').run({ ...row, id });
+    else id = db.prepare('INSERT INTO checklists (name,description,frequency,due_day,sort,active) VALUES (@name,@description,@frequency,@due_day,@sort,@active)').run(row).lastInsertRowid;
+    // Les items déjà utilisés ne sont jamais supprimés (historique) : on les désactive.
+    const keep = new Set();
+    items.forEach((it, i) => {
+      const r = { checklist_id: id, section: str(it.section, 80), label: str(it.label, 200), help: str(it.help, 500), type: ['check', 'number', 'text'].includes(it.type) ? it.type : 'check',
+        unit: str(it.unit, 12), min: num(it.min), max: num(it.max), sort: i, active: it.active === false ? 0 : 1 };
+      if (!r.label) return;
+      if (it.id && db.prepare('SELECT 1 FROM checklist_items WHERE id = ? AND checklist_id = ?').get(it.id, id)) {
+        db.prepare('UPDATE checklist_items SET section=@section,label=@label,help=@help,type=@type,unit=@unit,min=@min,max=@max,sort=@sort,active=@active WHERE id=@id').run({ ...r, id: it.id });
+        keep.add(Number(it.id));
+      } else keep.add(Number(db.prepare('INSERT INTO checklist_items (checklist_id,section,label,help,type,unit,min,max,sort,active) VALUES (@checklist_id,@section,@label,@help,@type,@unit,@min,@max,@sort,@active)').run(r).lastInsertRowid));
+    });
+    for (const it of db.prepare('SELECT id FROM checklist_items WHERE checklist_id = ?').all(id)) {
+      if (keep.has(it.id)) continue;
+      const used = db.prepare('SELECT 1 FROM run_answers WHERE item_id = ? LIMIT 1').get(it.id);
+      if (used) db.prepare('UPDATE checklist_items SET active = 0 WHERE id = ?').run(it.id);
+      else db.prepare('DELETE FROM checklist_items WHERE id = ?').run(it.id);
+    }
+  })();
+  audit(req.user.id, 'liste enregistrée', { id, name: row.name });
+  return { ok: true, id };
+});
+app.get('/api/admin/audit', { preHandler: admin }, async () =>
+  db.prepare('SELECT a.*, u.name FROM audit a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 300').all());
+
+// SPA : toute autre route renvoie l'application.
+app.setNotFoundHandler((req, reply) => {
+  if (req.url.startsWith('/api/')) return reply.code(404).send({ error: 'Introuvable' });
+  return reply.sendFile('index.html');
+});
+
+await app.listen({ port: PORT, host: HOST });
+console.log(`Maintenance ${VERSION} prêt sur http://${HOST}:${PORT}`);

@@ -1,0 +1,23 @@
+{
+  "name": "maintenance-veigy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Registre de maintenance : relevés de température, rondes, semainier, anomalies",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^9.4.0",
+    "@fastify/multipart": "^8.3.0",
+    "@fastify/static": "^7.0.4",
+    "bcryptjs": "^2.4.3",
+    "better-sqlite3": "^11.10.0",
+    "exceljs": "^4.4.0",
+    "fastify": "^4.28.1"
+  },
+  "type": "module"
+}
