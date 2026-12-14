@@ -12,8 +12,14 @@ function ask(q, hidden) {
   });
 }
 const [cmd, login, name, initials] = process.argv.slice(2);
+if (cmd === 'list-users') {
+  for (const u of db.prepare('SELECT login, name, initials, role, active FROM users ORDER BY id').all())
+    console.log(`${JSON.stringify(u.login)}  ${u.name} (${u.initials})  ${u.role}${u.active ? '' : '  [désactivé]'}`);
+  process.exit(0);
+}
 if (cmd === 'has-admin') process.exit(db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND active = 1").get() ? 0 : 1);
-if (cmd !== 'create-admin' || !login || !name || !initials) {
+if (cmd !== 'create-admin' || !login || !name || !initials || !/^[a-z0-9._-]{2,40}$/i.test(login)) {
+  if (login && !/^[a-z0-9._-]{2,40}$/i.test(login)) console.log('Identifiant invalide : lettres, chiffres, point ou tiret, sans espace ni accent (ex. alexis.muffat).');
   console.log('Usage : node src/cli.js create-admin <identifiant> "<Nom>" <INITIALES>');
   process.exit(1);
 }
