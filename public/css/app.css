@@ -113,7 +113,8 @@ textarea { resize: vertical; margin-top: .5rem; }
 .item-head b { display: block; } .item-head small { display: block; }
 .segs { display: flex; gap: .4rem; margin-top: .5rem; }
 .seg { flex: 1; min-height: 46px; border: 1.5px solid var(--line); background: #fff; border-radius: 10px; font: inherit; font-weight: 700; cursor: pointer; color: var(--muted); text-transform: capitalize; }
-.seg.ok.on { background: var(--good); border-color: var(--good); color: #fff; } .seg.nok.on { background: var(--bad); border-color: var(--bad); color: #fff; } .seg.na.on { background: #6b7b82; border-color: #6b7b82; color: #fff; }
+.seg.ok.on { background: var(--good); border-color: var(--good); color: #fff; } .seg.nok.on { background: var(--bad); border-color: var(--bad); color: #fff; } .seg.on.slot { background: var(--brand); border-color: var(--brand); color: #fff; }
+.seg.na.on { background: #6b7b82; border-color: #6b7b82; color: #fff; }
 .seg.prio-basse.on { background: #6b7b82; color: #fff; } .seg.prio-normale.on { background: var(--brand-2); color: #fff; } .seg.prio-haute.on { background: var(--accent); color: #3b2500; } .seg.prio-urgente.on { background: var(--bad); color: #fff; }
 .num-line { display: flex; align-items: center; gap: .5rem; margin-top: .5rem; } .num-line input { max-width: 9rem; font-size: 1.2rem; font-weight: 700; }
 

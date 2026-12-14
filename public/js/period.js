@@ -42,3 +42,12 @@ export function taskState(task, done, now = new Date()) {
 }
 export const FREQ_LABEL = { daily: 'Quotidien', weekly: 'Hebdomadaire', monthly: 'Mensuel' };
 export const DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+
+// Créneaux de relevé (ex. carnet ECS : matin / midi / soir). Un point sans créneau = 1 relevé par période.
+export const SLOTS = { matin: { label: 'Matin', from: 0 }, midi: { label: 'Midi', from: 11 }, soir: { label: 'Soir', from: 16 } };
+export const pointSlots = (p) => (p.slots ? p.slots.split(',').filter((s) => SLOTS[s]) : []);
+export function slotAt(d = new Date(), allowed = Object.keys(SLOTS)) {
+  let cur = allowed[0];
+  for (const s of allowed) if (d.getHours() >= SLOTS[s].from) cur = s;
+  return cur;
+}

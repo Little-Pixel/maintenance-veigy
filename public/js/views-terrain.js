@@ -1,6 +1,6 @@
-import { h, $, toast, modal, api, state, enqueue, sync, emit, pointDone, checklistDone, todo, fmtTime, fmtDate, fmtDateTime, fmtDayLong, fmtNum, parseNum, limitsText, outOfRange, isManager } from './core.js';
+import { h, $, toast, modal, api, state, enqueue, sync, emit, pointDone, pointStatus, checklistDone, todo, fmtTime, fmtDate, fmtDateTime, fmtDayLong, fmtNum, parseNum, limitsText, outOfRange, isManager } from './core.js';
 import { kv, photos, uuid, shrinkImage } from './store.js';
-import { FREQ_LABEL, DAYS, dueDay, dayKey, mondayOf, addDays, parseDay, periodKey, taskState } from './period.js';
+import { FREQ_LABEL, DAYS, dueDay, dayKey, mondayOf, addDays, parseDay, periodKey, taskState, SLOTS, pointSlots, slotAt } from './period.js';
 
 const STATE_LABEL = { done: 'Fait', late: 'En retard', due: "Aujourd'hui", upcoming: 'À venir' };
 const badge = (s) => h('span', { class: `badge ${s}` }, STATE_LABEL[s]);
@@ -43,11 +43,31 @@ export const photoImg = (id) => id ? h('a', { href: `/api/photos/${id}`, target:
 
 // ------------------------------------------------------------------ accueil
 export function viewHome() {
-  const now = new Date(), items = todo(now);
+  const now = new Date(), all = todo(now);
+  // Les points à créneaux (matin / midi / soir) sont regroupés en une ligne « tournée » par créneau.
+  const slotted = all.filter((i) => i.type === 'point' && i.slots?.length);
+  const tours = [];
+  for (const sl of Object.keys(SLOTS)) {
+    const pts = slotted.filter((i) => i.slots.some((x) => x.slot === sl));
+    if (!pts.length) continue;
+    const info = pts.map((i) => i.slots.find((x) => x.slot === sl));
+    const n = info.filter((x) => x.done).length, past = info[0].past, current = info[0].current;
+    const st = n === pts.length ? 'done' : past ? 'late' : current ? 'due' : 'upcoming';
+    const oor = info.some((x) => x.done?.out_of_range);
+    const last = info.map((x) => x.done).filter(Boolean).sort((a, b) => a.taken_at.localeCompare(b.taken_at)).pop();
+    tours.push({ type: 'tour', slot: sl, n, total: pts.length, state: st, oor, last, obj: { frequency: 'daily' } });
+  }
+  const items = all.filter((i) => !(i.type === 'point' && i.slots?.length)).concat(tours);
   const open = items.filter((i) => i.state === 'late' || i.state === 'due');
   const done = items.filter((i) => i.state === 'done' && (i.obj.frequency === 'daily' || i.done && dayKey(new Date(i.done.taken_at || i.done.done_at)) === dayKey(now)));
   const upcoming = items.filter((i) => i.state === 'upcoming');
   const row = (i) => {
+    if (i.type === 'tour') {
+      return h('button', { class: `task ${i.state} ${i.oor ? 'warn' : ''}`, onclick: () => go(`#/releves?c=${i.slot}`) },
+        h('span', { class: 'task-ico' }, '🌡️'),
+        h('span', { class: 'task-main' }, h('b', {}, `Relevés ECS · ${SLOTS[i.slot].label.toLowerCase()}`), h('small', {}, `${i.n} / ${i.total} points relevés${i.oor ? ' · ⚠️ hors limites' : ''}`)),
+        i.state === 'done' && i.last ? h('span', { class: 'done-info' }, i.last.initials, ' ', fmtTime(i.last.taken_at)) : badge(i.state));
+    }
     const o = i.obj, isP = i.type === 'point';
     const sub = isP ? [o.zone, limitsText(o)].filter(Boolean).join(' · ') : `${o.items.length} points de contrôle`;
     const right = i.done ? h('span', { class: 'done-info' }, isP ? `${fmtNum(i.done.value)} °C · ` : '', i.done.initials, ' ', fmtTime(i.done.taken_at || i.done.done_at)) : badge(i.state);
@@ -67,28 +87,46 @@ export function viewHome() {
     done.length ? h('section', {}, h('h3', {}, "Fait aujourd'hui"), done.map(row)) : null,
     upcoming.length ? h('section', {}, h('h3', {}, 'Plus tard cette semaine / ce mois'), upcoming.map(row)) : null,
     h('div', { class: 'quick' },
-      h('button', { class: 'btn', onclick: () => go('#/releves') }, '🌡️ Tournée de relevés'),
+      h('button', { class: 'btn', onclick: () => go('#/releves') }, '🌡️ Relevés de température'),
       h('button', { class: 'btn ghost', onclick: () => go('#/anomalies/nouvelle') }, '⚠️ Signaler une anomalie')));
 }
 
 // ------------------------------------------------------------------ relevés
-export function viewPoints() {
+export function viewPoints(params = new URLSearchParams()) {
+  const now = new Date();
+  const usedSlots = Object.keys(SLOTS).filter((sl) => state.points.some((p) => pointSlots(p).includes(sl)));
+  const slot = usedSlots.includes(params.get('c')) ? params.get('c') : usedSlots.length ? slotAt(now, usedSlots) : null;
   const groups = { daily: [], weekly: [], monthly: [] };
   for (const p of state.points) groups[p.frequency].push(p);
-  const now = new Date();
+  const doneFor = (p) => (pointSlots(p).length ? (pointSlots(p).includes(slot) ? pointDone(p, now, slot) : undefined) : pointDone(p, now));
+  const stateFor = (p, d) => {
+    if (!pointSlots(p).length) return taskState(p, d, now);
+    if (d) return 'done';
+    const cur = slotAt(now, pointSlots(p)), sl = pointSlots(p);
+    return sl.indexOf(slot) < sl.indexOf(cur) ? 'late' : slot === cur ? 'due' : 'upcoming';
+  };
   const card = (p) => {
-    const d = pointDone(p, now), st = taskState(p, d, now);
-    return h('button', { class: `task ${st} ${d?.out_of_range ? 'warn' : ''}`, onclick: () => go(`#/releves/${p.id}`) },
+    const d = doneFor(p); if (d === undefined) return null;
+    const st = stateFor(p, d);
+    return h('button', { class: `task ${st} ${d?.out_of_range ? 'warn' : ''}`, onclick: () => go(`#/releves/${p.id}${slot && pointSlots(p).length ? `?c=${slot}` : ''}`) },
       h('span', { class: 'task-ico code' }, p.code),
       h('span', { class: 'task-main' }, h('b', {}, p.label), h('small', {}, [p.zone, limitsText(p), p.frequency !== 'daily' ? freqHint(p) : ''].filter(Boolean).join(' · '))),
       d ? h('span', { class: 'done-info' }, h('b', {}, `${fmtNum(d.value)} °C`), h('br'), `${d.initials} ${fmtTime(d.taken_at)}${d.pending ? ' ⏳' : ''}`) : badge(st));
   };
-  const first = state.points.find((p) => !pointDone(p, now) && taskState(p, null, now) !== 'upcoming');
+  const todoPts = state.points.filter((p) => { const d = doneFor(p); return d === null && stateFor(p, d) !== 'upcoming'; });
+  const first = todoPts[0];
+  const slotPts = state.points.filter((p) => pointSlots(p).includes(slot));
+  const nDone = slotPts.filter((p) => doneFor(p)).length;
   return h('div', { class: 'view' },
     h('div', { class: 'view-head' }, h('h2', {}, 'Relevés de température'),
-      first ? h('button', { class: 'btn small', onclick: () => go(`#/releves/${first.id}?tournee=1`) }, '▶ Démarrer la tournée') : null),
-    Object.entries(groups).filter(([, a]) => a.length).map(([f, a]) =>
-      h('section', {}, h('h3', {}, f === 'daily' ? "Aujourd'hui" : f === 'weekly' ? 'Cette semaine' : 'Ce mois-ci'), a.map(card))),
+      first ? h('button', { class: 'btn small', onclick: () => go(`#/releves/${first.id}?tournee=1${slot ? `&c=${slot}` : ''}`) }, `▶ Démarrer la tournée${slot ? ` du ${SLOTS[slot].label.toLowerCase()}` : ''}`) : null),
+    usedSlots.length ? h('div', { class: 'tabs' }, usedSlots.map((sl) => h('a', { class: sl === slot ? 'on' : '', href: `#/releves?c=${sl}` }, SLOTS[sl].label,
+      sl === slotAt(now, usedSlots) ? ' •' : ''))) : null,
+    slot ? h('p', { class: 'muted' }, `${nDone} / ${slotPts.length} points relevés ce ${SLOTS[slot].label.toLowerCase()}`) : null,
+    Object.entries(groups).filter(([, a]) => a.length).map(([f, a]) => {
+      const cards = a.map(card).filter(Boolean);
+      return cards.length ? h('section', {}, h('h3', {}, f === 'daily' ? "Aujourd'hui" : f === 'weekly' ? 'Cette semaine' : 'Ce mois-ci'), cards) : null;
+    }),
     !state.points.length ? h('p', { class: 'empty' }, "Aucun point de relevé configuré. Un administrateur peut les ajouter dans Admin.") : null,
     h('p', { class: 'muted center' }, h('a', { href: '#/historique' }, 'Voir l\'historique des relevés')));
 }
@@ -97,7 +135,11 @@ export function viewReading(id, params) {
   const p = state.points.find((x) => x.id === Number(id));
   if (!p) return h('div', { class: 'view' }, h('p', {}, 'Point introuvable.'));
   const tour = params.get('tournee') === '1';
-  const last = pointDone(p);
+  const sl = pointSlots(p);
+  let slot = sl.length ? (sl.includes(params.get('c')) ? params.get('c') : slotAt(new Date(), sl)) : '';
+  const last = pointDone(p, new Date(), slot || null);
+  const notDone = (x) => (pointSlots(x).length ? pointSlots(x).includes(slot) && !pointDone(x, new Date(), slot) : !pointDone(x) && taskState(x, null) !== 'upcoming');
+  const q = (x) => `?tournee=1${slot ? `&c=${slot}` : ''}`;
   let photo = null;
   const input = h('input', { class: 'big-num', type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: '--,-', 'aria-label': 'Température en °C' });
   const verdict = h('div', { class: 'verdict' });
@@ -118,33 +160,35 @@ export function viewReading(id, params) {
     if (v === null || v < -50 || v > 120) return toast('Valeur invalide', 'err');
     if (outOfRange(p, v) && !comment.value.trim()) { comment.focus(); return toast('Ajoute un commentaire : valeur hors limites.', 'err'); }
     save.disabled = true;
-    await enqueue({ kind: 'reading', uuid: uuid(), point_id: p.id, value: v, comment: comment.value.trim(), taken_at: new Date().toISOString(), photo });
+    await enqueue({ kind: 'reading', uuid: uuid(), point_id: p.id, slot, value: v, comment: comment.value.trim(), taken_at: new Date().toISOString(), photo });
     toast(`${p.code} : ${fmtNum(v)} °C enregistré`, 'ok');
     if (tour) {
       const idx = state.points.indexOf(p);
-      const next = [...state.points.slice(idx + 1)].find((x) => !pointDone(x) && taskState(x, null) !== 'upcoming');
-      if (next) return go(`#/releves/${next.id}?tournee=1`);
+      const next = state.points.slice(idx + 1).find(notDone);
+      if (next) return go(`#/releves/${next.id}${q()}`);
       toast('Tournée terminée 👍', 'ok');
     }
-    go('#/releves');
+    go(slot ? `#/releves?c=${slot}` : '#/releves');
   });
   setTimeout(() => { check(); input.focus(); }, 30);
-  const remaining = tour ? state.points.filter((x) => !pointDone(x) && taskState(x, null) !== 'upcoming').length : 0;
+  const remaining = tour ? state.points.filter(notDone).length : 0;
+  const slotChips = sl.length ? h('div', { class: 'segs' }, sl.map((x) => h('button', { type: 'button', class: `seg ${x === slot ? 'on slot' : ''}`, onclick: () => go(`#/releves/${p.id}?${tour ? 'tournee=1&' : ''}c=${x}`) }, SLOTS[x].label))) : null;
   return h('div', { class: 'view narrow' },
-    h('a', { class: 'back', href: '#/releves' }, '‹ Relevés'),
-    tour ? h('p', { class: 'muted' }, `Tournée · ${remaining} point(s) restant(s)`) : null,
+    h('a', { class: 'back', href: slot ? `#/releves?c=${slot}` : '#/releves' }, '‹ Relevés'),
+    tour ? h('p', { class: 'muted' }, `Tournée${slot ? ` du ${SLOTS[slot].label.toLowerCase()}` : ''} · ${remaining} point(s) restant(s)`) : null,
     h('div', { class: 'card' },
       h('div', { class: 'point-head' }, h('span', { class: 'code-big' }, p.code), h('div', {}, h('h2', {}, p.label), h('p', { class: 'muted' }, [p.zone, p.kind, freqHint(p)].filter(Boolean).join(' · ')))),
+      slotChips,
       p.instruction ? h('p', { class: 'instruction' }, 'ℹ️ ', p.instruction) : null,
-      last ? h('p', { class: 'muted' }, `Déjà relevé sur la période : ${fmtNum(last.value)} °C par ${last.initials} à ${fmtTime(last.taken_at)}. Un nouveau relevé s'ajoutera à l'historique.`) : null,
+      last ? h('p', { class: 'muted' }, `Déjà relevé ${slot ? `ce ${SLOTS[slot].label.toLowerCase()}` : 'sur la période'} : ${fmtNum(last.value)} °C par ${last.initials} à ${fmtTime(last.taken_at)}. Un nouveau relevé s'ajoutera à l'historique.`) : null,
       h('label', { class: 'num-wrap' }, input, h('span', {}, '°C')),
       verdict, comment,
       photoField((id) => { photo = id; }),
       save,
       tour ? h('button', { class: 'btn ghost', onclick: () => {
         const idx = state.points.indexOf(p);
-        const next = state.points.slice(idx + 1).find((x) => !pointDone(x) && taskState(x, null) !== 'upcoming');
-        go(next ? `#/releves/${next.id}?tournee=1` : '#/releves');
+        const next = state.points.slice(idx + 1).find(notDone);
+        go(next ? `#/releves/${next.id}${q()}` : slot ? `#/releves?c=${slot}` : '#/releves');
       } }, 'Passer ce point') : null));
 }
 
@@ -280,11 +324,16 @@ export async function viewWeek(params) {
       entries.push({ label: c.name, href: `#/rondes/${c.id}`, done, st: stFor(dk, done), freq: c.frequency });
     }
     const dailyPts = state.points.filter((p) => p.frequency === 'daily');
-    if (dailyPts.length) {
-      const ids = new Set((status?.readings || []).filter((r) => r.day === dk).map((r) => r.point_id));
-      if (offset === 0 && dk === dayKey(today)) state.queue.filter((q) => q.kind === 'reading').forEach((q) => { if (dayKey(new Date(q.taken_at)) === dk) ids.add(q.point_id); });
-      const n = dailyPts.filter((p) => ids.has(p.id)).length;
-      entries.push({ label: `Relevés quotidiens ${n}/${dailyPts.length}`, href: '#/releves', done: n === dailyPts.length ? {} : null, st: stFor(dk, n === dailyPts.length), freq: 'daily' });
+    const local = offset === 0 ? state.queue.filter((q) => q.kind === 'reading' && dayKey(new Date(q.taken_at)) === dk) : [];
+    const dayReadings = (status?.readings || []).filter((r) => r.day === dk).concat(local);
+    for (const sl of ['', ...Object.keys(SLOTS)]) {
+      const pts = dailyPts.filter((p) => (sl ? pointSlots(p).includes(sl) : !pointSlots(p).length));
+      if (!pts.length) continue;
+      const ids = new Set(dayReadings.filter((r) => !sl || (r.slot || slotAt(new Date(r.taken_at), pointSlots(state.points.find((x) => x.id === r.point_id) || {}))) === sl).map((r) => r.point_id));
+      const n = pts.filter((p) => ids.has(p.id)).length;
+      const slotState = n === pts.length ? 'done' : dk < tk ? 'late' : dk > tk ? 'upcoming'
+        : sl && Object.keys(SLOTS).indexOf(sl) < Object.keys(SLOTS).indexOf(slotAt(new Date(), pointSlots(pts[0]))) ? 'late' : sl && sl !== slotAt(new Date(), pointSlots(pts[0])) ? 'upcoming' : 'due';
+      entries.push({ label: `Relevés ${sl ? SLOTS[sl].label.toLowerCase() : 'quotidiens'} ${n}/${pts.length}`, href: sl ? `#/releves?c=${sl}` : '#/releves', done: n === pts.length ? {} : null, st: slotState, freq: 'daily' });
     }
     for (const p of state.points.filter((x) => x.frequency !== 'daily' && dueDay(x, d) === dk)) {
       const r = (status?.readings || []).filter((x) => x.point_id === p.id && periodKey(p.frequency, parseDay(x.day)) === periodKey(p.frequency, d));
@@ -405,9 +454,9 @@ export async function viewHistory(params) {
     h('div', { class: 'filters' }, sel, per),
     p ? chart(valid, p, from) : null,
     h('table', { class: 'table' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Date'), h('th', {}, 'Valeur'), h('th', {}, 'Par'), h('th', {}, 'Commentaire'), isManager() ? h('th', {}) : null)),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Date'), h('th', {}, 'Créneau'), h('th', {}, 'Valeur'), h('th', {}, 'Par'), h('th', {}, 'Commentaire'), isManager() ? h('th', {}) : null)),
       h('tbody', {}, rows.map((r) => h('tr', { class: `${r.out_of_range ? 'bad' : ''} ${r.voided_by ? 'voided' : ''}` },
-        h('td', {}, fmtDateTime(r.taken_at)), h('td', {}, `${fmtNum(r.value)} °C`), h('td', {}, r.initials),
+        h('td', {}, fmtDateTime(r.taken_at)), h('td', {}, SLOTS[r.slot]?.label || ''), h('td', {}, `${fmtNum(r.value)} °C`), h('td', {}, r.initials),
         h('td', {}, r.comment, r.voided_by ? h('small', { class: 'muted' }, ` Annulé par ${r.voided_name} : ${r.voided_reason}`) : ''),
         isManager() ? h('td', {}, r.voided_by ? '' : h('button', { class: 'link', onclick: async () => {
           const inp = h('input', { type: 'text', placeholder: 'Motif (ex. erreur de saisie)' });
@@ -418,7 +467,7 @@ export async function viewHistory(params) {
             } }]);
           if (ok) emit('route');
         } }, 'Annuler')) : null))),
-      !rows.length ? h('tbody', {}, h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'Aucun relevé sur la période.'))) : null));
+      !rows.length ? h('tbody', {}, h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'Aucun relevé sur la période.'))) : null));
 }
 function chart(rows, p, from) {
   const narrow = window.innerWidth < 600, W = narrow ? 360 : 640, H = narrow ? 220 : 200, L = 30, R = 8, T = 10, B = 22;

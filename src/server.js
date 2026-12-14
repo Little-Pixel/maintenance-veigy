@@ -8,8 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, audit, seedIfEmpty, PHOTO_DIR, DATA_DIR } from './db.js';
-import { dayKey, periodKey, weekKey, mondayOf, addDays, parseDay, monthKey } from '../public/js/period.js';
+import { dayKey, periodKey, weekKey, mondayOf, addDays, parseDay, monthKey, SLOTS, pointSlots, slotAt } from '../public/js/period.js';
 import { exportXlsx } from './export.js';
+import { applyEcsPreset } from './presets.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8090);
@@ -29,6 +30,7 @@ const VERSION = (() => {
 const SW = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8').replace('__VERSION__', VERSION);
 
 seedIfEmpty();
+applyEcsPreset();
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'warn' }, bodyLimit: 2 * 1024 * 1024, trustProxy: true });
 await app.register(fastifyCookie);
@@ -149,7 +151,7 @@ function statusFor(d) {
   const day = dayKey(d), mon = mondayOf(d), week = weekKey(d), month = monthKey(d);
   const weekStart = dayKey(mon), weekEnd = dayKey(addDays(mon, 6));
   const monthStart = `${month}-01`, monthEnd = `${month}-31`;
-  const readings = db.prepare(`SELECT r.id, r.uuid, r.point_id, r.value, r.out_of_range, r.taken_at, r.day, u.initials
+  const readings = db.prepare(`SELECT r.id, r.uuid, r.point_id, r.slot, r.value, r.out_of_range, r.taken_at, r.day, u.initials
     FROM readings r JOIN users u ON u.id = r.user_id
     WHERE r.voided_by IS NULL AND r.day BETWEEN ? AND ? ORDER BY r.taken_at`).all(weekStart < monthStart ? weekStart : monthStart, weekEnd > monthEnd ? weekEnd : monthEnd);
   const runs = db.prepare(`SELECT r.id, r.uuid, r.checklist_id, r.period, r.done_at, r.nok_count, r.validated_at, u.initials
@@ -162,8 +164,8 @@ app.get('/api/status', { preHandler: tech }, async (req) => {
 });
 
 // ------------------------------------------------------------------ synchronisation (idempotente par uuid)
-const insReading = db.prepare(`INSERT OR IGNORE INTO readings (uuid, point_id, value, min, max, out_of_range, comment, user_id, taken_at, day)
-  VALUES (@uuid,@point_id,@value,@min,@max,@out_of_range,@comment,@user_id,@taken_at,@day)`);
+const insReading = db.prepare(`INSERT OR IGNORE INTO readings (uuid, point_id, value, min, max, out_of_range, comment, user_id, taken_at, day, slot)
+  VALUES (@uuid,@point_id,@value,@min,@max,@out_of_range,@comment,@user_id,@taken_at,@day,@slot)`);
 const insAnomaly = db.prepare(`INSERT OR IGNORE INTO anomalies (uuid, title, description, zone, priority, source, source_ref, photo, created_by, created_at)
   VALUES (@uuid,@title,@description,@zone,@priority,@source,@source_ref,@photo,@created_by,@created_at)`);
 const insRun = db.prepare(`INSERT OR IGNORE INTO runs (uuid, checklist_id, period, user_id, started_at, done_at, comment, nok_count)
@@ -190,10 +192,11 @@ app.post('/api/sync', { preHandler: tech }, async (req) => {
         const value = num(r.value); if (value === null || value < -50 || value > 120) fail(400, 'Valeur invalide');
         const t = clientTime(r.taken_at);
         const oor = (p.min !== null && value < p.min) || (p.max !== null && value > p.max) ? 1 : 0;
-        const res = insReading.run({ uuid: r.uuid, point_id: p.id, value, min: p.min, max: p.max, out_of_range: oor, comment: str(r.comment), user_id: uid, taken_at: iso(t), day: dayKey(t) });
+        const sl = pointSlots(p), slot = sl.includes(r.slot) ? r.slot : sl.length ? slotAt(t, sl) : '';
+        const res = insReading.run({ uuid: r.uuid, point_id: p.id, value, min: p.min, max: p.max, out_of_range: oor, comment: str(r.comment), user_id: uid, taken_at: iso(t), day: dayKey(t), slot });
         if (res.changes && oor) {
           const lim = p.min !== null && value < p.min ? `min ${fr(p.min)} °C` : `max ${fr(p.max)} °C`;
-          insAnomaly.run({ uuid: derivedUuid(r.uuid, 'a'), title: `${p.code} ${p.label} : ${fr(value)} °C (${lim})`, description: str(r.comment), zone: p.zone, priority: 'haute', source: 'température', source_ref: r.uuid, photo: photoRef(r.photo), created_by: uid, created_at: iso(t) });
+          insAnomaly.run({ uuid: derivedUuid(r.uuid, 'a'), title: `${p.code} ${p.label} : ${fr(value)} °C (${lim})${slot ? ` · relevé du ${SLOTS[slot].label.toLowerCase()}` : ''}`, description: str(r.comment), zone: p.zone, priority: 'haute', source: 'température', source_ref: r.uuid, photo: photoRef(r.photo), created_by: uid, created_at: iso(t) });
         }
         accepted.push(r.uuid);
       } catch (e) { rejected.push({ uuid: r.uuid, error: e.message }); }
@@ -361,8 +364,8 @@ app.get('/api/dashboard', { preHandler: manager }, async () => {
     let expected = 0, done = 0;
     for (const p of cfg.points) {
       if (p.frequency === 'daily') {
-        expected += nDays;
-        done += db.prepare('SELECT COUNT(DISTINCT day) n FROM readings WHERE point_id = ? AND voided_by IS NULL AND day BETWEEN ? AND ?').get(p.id, ws, lastDay).n;
+        expected += nDays * Math.max(1, pointSlots(p).length);
+        done += db.prepare("SELECT COUNT(DISTINCT day || '|' || slot) n FROM readings WHERE point_id = ? AND voided_by IS NULL AND day BETWEEN ? AND ?").get(p.id, ws, lastDay).n;
       } else if (p.frequency === 'weekly') {
         expected += 1; done += db.prepare('SELECT COUNT(*) > 0 n FROM readings WHERE point_id = ? AND voided_by IS NULL AND day BETWEEN ? AND ?').get(p.id, ws, we).n;
       }
@@ -416,7 +419,13 @@ app.put('/api/admin/users/:id', { preHandler: admin }, async (req) => {
   if (!u) fail(404, 'Introuvable');
   const role = ROLES.includes(b.role) ? b.role : u.role, active = b.active === undefined ? u.active : b.active ? 1 : 0;
   if (u.id === req.user.id && (role !== 'admin' || !active)) fail(400, 'Tu ne peux pas retirer tes propres droits admin.');
-  db.prepare('UPDATE users SET name = ?, initials = ?, role = ?, active = ? WHERE id = ?').run(str(b.name, 80) || u.name, str(b.initials, 4).toUpperCase() || u.initials, role, active, u.id);
+  let login = u.login;
+  if (b.login !== undefined && str(b.login, 40).toLowerCase() !== u.login) {
+    login = str(b.login, 40).toLowerCase();
+    if (!/^[a-z0-9._-]{2,40}$/.test(login)) fail(400, 'Identifiant : lettres minuscules, chiffres, point ou tiret.');
+    if (db.prepare('SELECT 1 FROM users WHERE login = ? AND id <> ?').get(login, u.id)) fail(400, 'Cet identifiant existe déjà.');
+  }
+  db.prepare('UPDATE users SET login = ?, name = ?, initials = ?, role = ?, active = ? WHERE id = ?').run(login, str(b.name, 80) || u.name, str(b.initials, 4).toUpperCase() || u.initials, role, active, u.id);
   if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
   audit(req.user.id, 'compte modifié', { login: u.login, role, active });
   return { ok: true };
@@ -444,11 +453,12 @@ app.post('/api/admin/points', { preHandler: admin }, async (req) => {
   const b = req.body || {};
   const f = FREQS.includes(b.frequency) ? b.frequency : 'daily';
   const row = { code: str(b.code, 12), label: str(b.label, 120), zone: str(b.zone, 80), kind: str(b.kind, 40) || 'ECS', frequency: f, due_day: dueDayFor(f, b.due_day),
-    min: num(b.min), max: num(b.max), instruction: str(b.instruction, 500), sort: Math.round(num(b.sort) || 0), active: b.active === false ? 0 : 1 };
+    min: num(b.min), max: num(b.max), instruction: str(b.instruction, 500), sort: Math.round(num(b.sort) || 0), active: b.active === false ? 0 : 1,
+    slots: f === 'daily' ? (Array.isArray(b.slots) ? b.slots : []).filter((x) => SLOTS[x]).join(',') : '' };
   if (!row.code || !row.label) fail(400, 'Code et libellé obligatoires.');
   if (row.min !== null && row.max !== null && row.min > row.max) fail(400, 'Le minimum dépasse le maximum.');
-  if (b.id) db.prepare(`UPDATE points SET code=@code,label=@label,zone=@zone,kind=@kind,frequency=@frequency,due_day=@due_day,min=@min,max=@max,instruction=@instruction,sort=@sort,active=@active WHERE id=@id`).run({ ...row, id: b.id });
-  else row.id = db.prepare(`INSERT INTO points (code,label,zone,kind,frequency,due_day,min,max,instruction,sort,active) VALUES (@code,@label,@zone,@kind,@frequency,@due_day,@min,@max,@instruction,@sort,@active)`).run(row).lastInsertRowid;
+  if (b.id) db.prepare(`UPDATE points SET code=@code,label=@label,zone=@zone,kind=@kind,frequency=@frequency,due_day=@due_day,min=@min,max=@max,instruction=@instruction,sort=@sort,active=@active,slots=@slots WHERE id=@id`).run({ ...row, id: b.id });
+  else row.id = db.prepare(`INSERT INTO points (code,label,zone,kind,frequency,due_day,min,max,instruction,sort,active,slots) VALUES (@code,@label,@zone,@kind,@frequency,@due_day,@min,@max,@instruction,@sort,@active,@slots)`).run(row).lastInsertRowid;
   audit(req.user.id, 'point enregistré', row);
   return { ok: true, id: b.id || row.id };
 });

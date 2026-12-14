@@ -1,6 +1,6 @@
 import { h, toast, modal, api, state, emit, fmtTime, fmtDate, fmtDateTime, fmtNum, parseNum, limitsText, isAdmin, sync } from './core.js';
 import { clearAll } from './store.js';
-import { FREQ_LABEL, DAYS, dayKey, addDays } from './period.js';
+import { FREQ_LABEL, DAYS, dayKey, addDays, SLOTS, pointSlots } from './period.js';
 import { photoImg } from './views-terrain.js';
 
 const go = (hash) => { location.hash = hash; };
@@ -152,6 +152,16 @@ async function adminUsers() {
           h('td', {}, u.name, u.must_change && u.active ? h('small', { class: 'muted' }, ' (1re connexion en attente)') : null), h('td', {}, u.initials), h('td', {}, u.login),
           h('td', {}, u.active ? sel : ROLE[u.role]), h('td', {}, u.last_login ? fmtDateTime(u.last_login) : '—'),
           h('td', { class: 'actions' },
+            h('button', { class: 'link', onclick: async () => {
+              const n = h('input', { type: 'text', value: u.name }), i = h('input', { type: 'text', value: u.initials, maxlength: 4 }), lg = h('input', { type: 'text', value: u.login, autocapitalize: 'none' });
+              const ok = await modal(`Modifier ${u.login}`, h('div', { class: 'form' }, h('label', {}, 'Prénom Nom', n), h('label', {}, 'Initiales', i), h('label', {}, 'Identifiant de connexion', lg),
+                h('p', { class: 'muted small' }, "Le mot de passe ne change pas. Les saisies déjà faites afficheront le nouveau nom.")),
+              [{ label: 'Annuler', class: 'ghost', value: false }, { label: 'Enregistrer', onclick: async () => {
+                if (!n.value.trim() || !i.value.trim()) { toast('Nom et initiales obligatoires', 'err'); return false; }
+                try { await api(`/api/admin/users/${u.id}`, { method: 'PUT', body: { name: n.value.trim(), initials: i.value.trim(), login: lg.value.trim() } }); return true; } catch (e) { toast(e.message, 'err'); return false; }
+              } }]);
+              if (ok) { toast('Compte modifié', 'ok'); if (u.id === state.me.id) emit('config'); emit('route'); }
+            } }, 'Modifier'),
             u.active ? h('button', { class: 'link', onclick: async () => {
               if (!(await modal('Réinitialiser', h('p', {}, `Générer un nouveau mot de passe provisoire pour ${u.name} ? Ses appareils seront déconnectés.`), [{ label: 'Annuler', class: 'ghost', value: false }, { label: 'Réinitialiser', value: true }]))) return;
               try { const r = await api(`/api/admin/users/${u.id}/reset`, { method: 'POST', body: {} }); await showTemp(u.login, r.temp_password); emit('route'); } catch (e) { toast(e.message, 'err'); }
@@ -186,18 +196,24 @@ async function adminPoints() {
       sort: h('input', { type: 'number', value: p.sort ?? points.length + 1, style: { width: '5em' } }), active: h('input', { type: 'checkbox', checked: p.active !== 0 }),
     };
     const { freq, day } = freqFields(p);
+    const slotBoxes = Object.entries(SLOTS).map(([k, v]) => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: k, checked: pointSlots(p).includes(k) }), ` ${v.label}`));
+    const slotWrap = h('div', { class: 'label' }, 'Relevés par jour (laisser vide pour 1 seul relevé)', h('div', { class: 'row' }, slotBoxes));
+    const syncSlots = () => { slotWrap.style.display = freq.value === 'daily' ? '' : 'none'; };
+    freq.addEventListener('change', syncSlots); syncSlots();
     const kinds = h('datalist', { id: 'kinds' }, ['ECS départ', 'ECS retour', "Point d'usage", 'Eau froide', 'Chambre froide', 'Réfrigérateur', 'Air', 'Autre'].map((k) => h('option', { value: k })));
     await modal(p.id ? `Modifier ${p.code}` : 'Nouveau point', h('div', { class: 'form' },
       h('div', { class: 'row' }, h('label', {}, 'Code', f.code), h('label', { class: 'grow' }, 'Libellé', f.label)),
       h('div', { class: 'row' }, h('label', { class: 'grow' }, 'Zone', f.zone), h('label', { class: 'grow' }, 'Type', f.kind, kinds)),
       h('div', { class: 'row' }, h('label', {}, 'Minimum °C', f.min), h('label', {}, 'Maximum °C', f.max)),
       h('div', { class: 'row' }, h('label', {}, 'Fréquence', freq), h('label', {}, 'Jour prévu', day), h('label', {}, 'Ordre', f.sort)),
+      slotWrap,
       h('label', {}, 'Consigne affichée au technicien', f.instruction),
       h('label', { class: 'check' }, f.active, ' Actif')),
     [{ label: 'Annuler', class: 'ghost', value: false }, { label: 'Enregistrer', onclick: async () => {
       try {
         await api('/api/admin/points', { method: 'POST', body: { id: p.id, code: f.code.value, label: f.label.value, zone: f.zone.value, kind: f.kind.value, min: parseNum(f.min.value), max: parseNum(f.max.value),
-          frequency: freq.value, due_day: Number(day.value), instruction: f.instruction.value, sort: Number(f.sort.value), active: f.active.checked } });
+          frequency: freq.value, due_day: Number(day.value), instruction: f.instruction.value, sort: Number(f.sort.value), active: f.active.checked,
+          slots: slotBoxes.map((l) => l.firstChild).filter((c) => c.checked).map((c) => c.value) } });
         toast('Point enregistré', 'ok'); emit('route'); emit('config'); return true;
       } catch (e) { toast(e.message, 'err'); return false; }
     } }]);
@@ -208,7 +224,8 @@ async function adminPoints() {
       h('thead', {}, h('tr', {}, ['Code', 'Libellé', 'Zone', 'Seuils', 'Fréquence', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, points.map((p) => h('tr', { class: p.active ? '' : 'voided' },
         h('td', {}, h('b', {}, p.code)), h('td', {}, p.label), h('td', {}, p.zone), h('td', {}, limitsText(p)),
-        h('td', {}, FREQ_LABEL[p.frequency], p.frequency === 'weekly' ? ` (${DAYS[p.due_day - 1]})` : p.frequency === 'monthly' ? ` (le ${p.due_day})` : ''),
+        h('td', {}, FREQ_LABEL[p.frequency], p.frequency === 'weekly' ? ` (${DAYS[p.due_day - 1]})` : p.frequency === 'monthly' ? ` (le ${p.due_day})` : '',
+          pointSlots(p).length ? ` · ${pointSlots(p).map((x) => SLOTS[x].label.toLowerCase()).join(', ')}` : ''),
         h('td', {}, h('button', { class: 'link', onclick: () => edit(p) }, 'Modifier')))))));
 }
 

@@ -1,5 +1,5 @@
 import { kv, outbox, photos } from './store.js';
-import { dayKey, weekKey, monthKey, periodKey, taskState } from './period.js';
+import { dayKey, weekKey, monthKey, periodKey, taskState, pointSlots, slotAt, SLOTS } from './period.js';
 
 // ------------------------------------------------------------------ DOM
 export function h(tag, attrs = {}, ...kids) {
@@ -148,12 +148,26 @@ function inPeriod(freq, dateIso, now = new Date()) {
   const d = new Date(dateIso);
   return periodKey(freq, d) === periodKey(freq, now);
 }
-export function pointDone(p, now = new Date()) {
-  const local = state.queue.filter((q) => q.kind === 'reading' && q.point_id === p.id && inPeriod(p.frequency, q.taken_at, now))
+// Dernier relevé d'un point sur sa période (et sur le créneau donné pour les points à créneaux).
+export function pointDone(p, now = new Date(), slot = null) {
+  const sl = pointSlots(p);
+  if (sl.length && !slot) slot = slotAt(now, sl);
+  const okSlot = (x) => !sl.length || (x.slot || slotAt(new Date(x.taken_at), sl)) === slot;
+  const local = state.queue.filter((q) => q.kind === 'reading' && q.point_id === p.id && inPeriod(p.frequency, q.taken_at, now) && okSlot(q))
     .map((q) => ({ ...q, pending: true, initials: state.me.initials, out_of_range: outOfRange(p, q.value) ? 1 : 0 }));
-  const srv = (state.status?.readings || []).filter((r) => r.point_id === p.id && inPeriod(p.frequency, r.taken_at, now));
+  const srv = (state.status?.readings || []).filter((r) => r.point_id === p.id && inPeriod(p.frequency, r.taken_at, now) && okSlot(r));
   const all = [...srv, ...local].sort((a, b) => a.taken_at.localeCompare(b.taken_at));
   return all[all.length - 1] || null;
+}
+// État d'un point : pour les points à créneaux, un créneau antérieur oublié aujourd'hui = en retard.
+export function pointStatus(p, now = new Date()) {
+  const sl = pointSlots(p);
+  if (!sl.length) { const done = pointDone(p, now); return { done, state: taskState(p, done, now), slots: [] }; }
+  const cur = slotAt(now, sl), idx = sl.indexOf(cur);
+  const slots = sl.map((s, i) => ({ slot: s, done: pointDone(p, now, s), past: i < idx, current: i === idx }));
+  const done = slots[idx].done;
+  const missed = slots.some((x) => x.past && !x.done);
+  return { done, slot: cur, slots, state: missed ? 'late' : done ? 'done' : 'due' };
 }
 export function checklistDone(c, now = new Date()) {
   const per = periodKey(c.frequency, now);
@@ -164,8 +178,8 @@ export function checklistDone(c, now = new Date()) {
 export function todo(now = new Date()) {
   const items = [];
   for (const p of state.points) {
-    const done = pointDone(p, now);
-    items.push({ type: 'point', obj: p, done, state: taskState(p, done, now) });
+    const st = pointStatus(p, now);
+    items.push({ type: 'point', obj: p, done: st.done, state: st.state, slots: st.slots, slot: st.slot });
   }
   for (const c of state.checklists) {
     const done = checklistDone(c, now);

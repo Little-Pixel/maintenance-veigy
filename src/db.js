@@ -146,40 +146,15 @@ CREATE TABLE IF NOT EXISTS audit (
 `;
 db.exec(SCHEMA);
 
+// Migrations (colonnes ajoutées après la première version)
+const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+if (!cols('points').includes('slots')) db.exec("ALTER TABLE points ADD COLUMN slots TEXT NOT NULL DEFAULT ''");
+if (!cols('readings').includes('slot')) db.exec("ALTER TABLE readings ADD COLUMN slot TEXT NOT NULL DEFAULT ''");
+db.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
+
 export function audit(userId, action, detail = '') {
   db.prepare('INSERT INTO audit (user_id, action, detail, at) VALUES (?,?,?,?)').run(userId ?? null, action, typeof detail === 'string' ? detail : JSON.stringify(detail), new Date().toISOString());
 }
 
-// Contenu de départ (modifiable dans l'app) : seulement si la base est vide.
-export function seedIfEmpty() {
-  if (db.prepare('SELECT COUNT(*) n FROM points').get().n || db.prepare('SELECT COUNT(*) n FROM checklists').get().n) return;
-  const P = db.prepare('INSERT INTO points (code,label,zone,kind,frequency,due_day,min,max,instruction,sort) VALUES (?,?,?,?,?,?,?,?,?,?)');
-  const tx = db.transaction(() => {
-    P.run('P1', 'Départ production ECS', 'Local technique', 'ECS départ', 'daily', 1, 55, null, 'Lire le thermomètre en sortie de ballon.', 1);
-    P.run('P2', 'Retour boucle ECS', 'Local technique', 'ECS retour', 'daily', 1, 50, null, 'Lire le thermomètre sur le retour de boucle.', 2);
-    P.run('P3', 'Douche la plus éloignée', 'Vestiaires', "Point d'usage", 'weekly', 1, 50, null, "Laisser couler 1 minute avant la mesure.", 3);
-    P.run('F1', 'Eau froide arrivée', 'Local technique', 'Eau froide', 'weekly', 1, null, 20, 'Laisser couler 2 minutes avant la mesure.', 4);
-    const C = db.prepare('INSERT INTO checklists (name,description,frequency,due_day,sort) VALUES (?,?,?,?,?)');
-    const I = db.prepare('INSERT INTO checklist_items (checklist_id,section,label,help,type,unit,min,max,sort) VALUES (?,?,?,?,?,?,?,?,?)');
-    let c = C.run("Ronde H&S d'ouverture", 'À faire chaque matin avant ouverture.', 'daily', 1, 1).lastInsertRowid;
-    [['Issues de secours', 'Issues de secours dégagées et déverrouillées', '', 'check'],
-     ['Issues de secours', 'Éclairage de sécurité (BAES) fonctionnel', '', 'check'],
-     ['Incendie', 'Extincteurs en place, accessibles, plombés', '', 'check'],
-     ['Piscine', 'Matériel de sauvetage en place', '', 'check'],
-     ['Piscine', 'Chlore libre', 'Valeur relevée au bassin intérieur', 'number', 'mg/L', 0.4, 1.4],
-     ['Piscine', 'pH', '', 'number', '', 6.9, 7.7],
-     ['Locaux', 'Sols secs, pas de risque de chute', '', 'check'],
-    ].forEach((r, i) => I.run(c, r[0], r[1], r[2], r[3], r[4] || '', r[5] ?? null, r[6] ?? null, i));
-    c = C.run('Tâches hebdomadaires maintenance', 'Semainier : à faire dans la semaine, idéalement le jour indiqué.', 'weekly', 1, 2).lastInsertRowid;
-    [['Légionelle', 'Purge des points peu utilisés', '', 'check'],
-     ['Légionelle', 'Détartrage / désinfection des pommeaux selon planning', '', 'check'],
-     ['Technique', 'Contrôle visuel CTA / filtres', '', 'check'],
-     ['Technique', 'Relevé compteur eau', '', 'number', 'm³'],
-    ].forEach((r, i) => I.run(c, r[0], r[1], r[2], r[3], r[4] || '', r[5] ?? null, r[6] ?? null, i));
-    c = C.run('Contrôles mensuels', '', 'monthly', 1, 3).lastInsertRowid;
-    [['Sécurité', "Essai du système d'alarme incendie", '', 'check'],
-     ['Sécurité', 'Contrôle trousses de secours / DAE', '', 'check'],
-    ].forEach((r, i) => I.run(c, r[0], r[1], r[2], r[3], '', null, null, i));
-  });
-  tx();
-}
+// Contenu de départ : voir presets.js (carnet ECS).
+export function seedIfEmpty() {}

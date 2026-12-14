@@ -80,7 +80,7 @@ async function route() {
   try {
     const [a, b] = seg;
     if (!a) view = T.viewHome();
-    else if (a === 'releves') view = b ? T.viewReading(b, params) : T.viewPoints();
+    else if (a === 'releves') view = b ? T.viewReading(b, params) : T.viewPoints(params);
     else if (a === 'historique') view = await T.viewHistory(params);
     else if (a === 'rondes') view = b ? await T.viewRun(b) : T.viewChecklists();
     else if (a === 'semainier') view = await T.viewWeek(params);

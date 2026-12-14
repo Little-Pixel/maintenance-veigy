@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { db } from './db.js';
+import { SLOTS, pointSlots } from '../public/js/period.js';
 
 const HEAD = { font: { bold: true, color: { argb: 'FFFFFFFF' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E5F' } } };
 const BAD = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8D7D3' } };
@@ -24,43 +25,52 @@ export async function exportXlsx(from, to) {
   wb.creator = 'Registre maintenance';
   wb.created = new Date();
 
-  // 1. Registre croisé jours × points
+  // 1. Registre croisé jours × points (une feuille par créneau : matin / midi / soir, comme le carnet papier)
   const points = db.prepare('SELECT * FROM points ORDER BY active DESC, sort, code').all();
   const readings = db.prepare(`SELECT r.*, p.code, p.label, p.zone, u.name user_name, u.initials, v.name voided_name FROM readings r
     JOIN points p ON p.id = r.point_id JOIN users u ON u.id = r.user_id LEFT JOIN users v ON v.id = r.voided_by
     WHERE r.day BETWEEN ? AND ? ORDER BY r.taken_at`).all(from, to);
-  const grid = sheet(wb, 'Registre températures', [{ header: 'Date', key: 'day', width: 12 },
-    ...points.map((p) => ({ header: `${p.code} ${p.label}`, key: `p${p.id}`, width: 16 }))]);
-  grid.getRow(1).height = 45; grid.getRow(1).alignment = { wrapText: true, vertical: 'middle' };
-  const byDay = new Map();
-  for (const r of readings) {
-    if (r.voided_by) continue;
-    if (!byDay.has(r.day)) byDay.set(r.day, {});
-    byDay.get(r.day)[`p${r.point_id}`] = r; // dernier relevé du jour
+  const groups = [];
+  for (const sl of Object.keys(SLOTS)) {
+    const pts = points.filter((p) => pointSlots(p).includes(sl));
+    if (pts.length) groups.push({ name: `Registre ${SLOTS[sl].label.toLowerCase()}`, slot: sl, pts });
   }
-  for (const [day, vals] of [...byDay.entries()].sort()) {
-    const row = grid.addRow({ day: fmtDate(`${day}T12:00:00`) });
-    row.getCell(1).numFmt = 'dd/mm/yyyy';
-    points.forEach((p, i) => {
-      const r = vals[`p${p.id}`]; if (!r) return;
-      const c = row.getCell(i + 2);
-      c.value = r.value; c.numFmt = '0.0" °C"';
-      c.note = `${r.initials} ${new Date(r.taken_at).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' })}${r.comment ? ' — ' + r.comment : ''}`;
-      if (r.out_of_range) c.fill = BAD;
-    });
+  const plain = points.filter((p) => !pointSlots(p).length);
+  if (plain.length || !groups.length) groups.push({ name: groups.length ? 'Registre autres points' : 'Registre températures', slot: '', pts: plain });
+  for (const g of groups) {
+    const grid = sheet(wb, g.name, [{ header: 'Date', key: 'day', width: 12 }, { header: 'Init.', key: 'ini', width: 8 },
+      ...g.pts.map((p) => ({ header: `${p.code} ${p.label}`, key: `p${p.id}`, width: 13 }))]);
+    grid.getRow(1).height = 45; grid.getRow(1).alignment = { wrapText: true, vertical: 'middle' };
+    const byDay = new Map();
+    for (const r of readings) {
+      if (r.voided_by || (r.slot || '') !== g.slot || !g.pts.some((p) => p.id === r.point_id)) continue;
+      if (!byDay.has(r.day)) byDay.set(r.day, { vals: {}, ini: new Set() });
+      const e = byDay.get(r.day); e.vals[`p${r.point_id}`] = r; e.ini.add(r.initials); // dernier relevé du créneau
+    }
+    for (const [day, e] of [...byDay.entries()].sort()) {
+      const row = grid.addRow({ day: fmtDate(`${day}T12:00:00`), ini: [...e.ini].join(' ') });
+      row.getCell(1).numFmt = 'dd/mm/yyyy';
+      g.pts.forEach((p, i) => {
+        const r = e.vals[`p${p.id}`]; if (!r) return;
+        const c = row.getCell(i + 3);
+        c.value = r.value; c.numFmt = '0.0';
+        c.note = `${r.initials} ${new Date(r.taken_at).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' })}${r.comment ? ' — ' + r.comment : ''}`;
+        if (r.out_of_range) c.fill = BAD;
+      });
+    }
+    const lim = grid.addRow({ day: 'Seuils (°C)' });
+    g.pts.forEach((p, i) => { lim.getCell(i + 3).value = [p.min !== null ? `≥ ${p.min}` : '', p.max !== null ? `≤ ${p.max}` : ''].filter(Boolean).join(' / '); });
+    lim.font = { italic: true, color: { argb: 'FF666666' } };
   }
-  const lim = grid.addRow({ day: 'Seuils' });
-  points.forEach((p, i) => { lim.getCell(i + 2).value = [p.min !== null ? `≥ ${p.min}` : '', p.max !== null ? `≤ ${p.max}` : ''].filter(Boolean).join(' / '); });
-  lim.font = { italic: true, color: { argb: 'FF666666' } };
 
   // 2. Journal détaillé des relevés
   const log = sheet(wb, 'Relevés (détail)', [
-    { header: 'Date et heure', key: 'at', width: 18 }, { header: 'Point', key: 'code', width: 8 }, { header: 'Libellé', key: 'label', width: 28 },
+    { header: 'Date et heure', key: 'at', width: 18 }, { header: 'Créneau', key: 'slot', width: 9 }, { header: 'Point', key: 'code', width: 8 }, { header: 'Libellé', key: 'label', width: 28 },
     { header: 'Zone', key: 'zone', width: 18 }, { header: 'Valeur (°C)', key: 'value', width: 11 }, { header: 'Min', key: 'min', width: 7 }, { header: 'Max', key: 'max', width: 7 },
     { header: 'Conforme', key: 'ok', width: 10 }, { header: 'Commentaire', key: 'comment', width: 34 }, { header: 'Relevé par', key: 'user', width: 20 },
     { header: 'Annulé (motif)', key: 'voided', width: 30 }]);
   for (const r of readings) {
-    const row = log.addRow({ at: fmtDate(r.taken_at), code: r.code, label: r.label, zone: r.zone, value: r.value, min: r.min, max: r.max,
+    const row = log.addRow({ at: fmtDate(r.taken_at), slot: SLOTS[r.slot]?.label || '', code: r.code, label: r.label, zone: r.zone, value: r.value, min: r.min, max: r.max,
       ok: r.out_of_range ? 'NON' : 'Oui', comment: r.comment, user: r.user_name, voided: r.voided_by ? `${r.voided_name} : ${r.voided_reason}` : '' });
     row.getCell('at').numFmt = 'dd/mm/yyyy hh:mm';
     if (r.out_of_range) row.getCell('ok').fill = BAD;
