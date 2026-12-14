@@ -1,7 +1,7 @@
 // Service worker : l'application fonctionne hors ligne (les saisies sont gardées dans IndexedDB par l'app).
 const VERSION = '__VERSION__';
 const CACHE = `maintenance-${VERSION}`;
-const ASSETS = ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/core.js', '/js/store.js', '/js/period.js', '/js/views-terrain.js', '/js/views-pilotage.js',
+const ASSETS = ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/core.js', '/js/store.js', '/js/period.js', '/js/views-terrain.js', '/js/views-pilotage.js', '/js/views-semainier.js',
   '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {

@@ -1,4 +1,4 @@
-import { h, toast, modal, api, state, emit, fmtTime, fmtDate, fmtDateTime, fmtNum, parseNum, limitsText, isAdmin, sync } from './core.js';
+import { h, toast, modal, api, state, emit, fmtTime, fmtDate, fmtDateTime, fmtNum, parseNum, limitsText, isAdmin, isManager, sync, SECTIONS, CATEGORIES, taskNotes } from './core.js';
 import { clearAll } from './store.js';
 import { FREQ_LABEL, DAYS, dayKey, addDays, SLOTS, pointSlots } from './period.js';
 import { photoImg } from './views-terrain.js';
@@ -112,11 +112,12 @@ export function viewExport() {
 // ------------------------------------------------------------------ admin
 export async function viewAdmin(params) {
   const tab = params.get('t') || 'comptes';
-  const tabs = h('div', { class: 'tabs' }, [['comptes', 'Comptes'], ['points', 'Points de relevé'], ['listes', 'Rondes / listes'], ['journal', 'Journal']]
+  const tabs = h('div', { class: 'tabs' }, [['comptes', 'Comptes'], ['points', 'Points de relevé'], ['listes', 'Rondes / listes'], ['semainier', 'Semainier'], ['reglages', 'Réglages'], ['journal', 'Journal']]
     .map(([k, l]) => h('a', { class: tab === k ? 'on' : '', href: `#/admin?t=${k}` }, l)));
   let body;
   try {
-    body = tab === 'comptes' ? await adminUsers() : tab === 'points' ? await adminPoints() : tab === 'listes' ? await adminLists(params) : await adminAudit();
+    body = tab === 'comptes' ? await adminUsers() : tab === 'points' ? await adminPoints() : tab === 'listes' ? await adminLists(params)
+      : tab === 'semainier' ? await adminWeekTasks() : tab === 'reglages' ? await adminSettings() : await adminAudit();
   } catch (e) { return offline(e); }
   return h('div', { class: 'view wide' }, h('h2', {}, 'Administration'), tabs, body);
 }
@@ -250,6 +251,7 @@ function listEditor(c) {
   const desc = h('input', { value: c.description, placeholder: 'Consigne générale (facultatif)' });
   const active = h('input', { type: 'checkbox', checked: c.active !== 0 });
   const { freq, day } = freqFields(c);
+  const tourSel = h('select', {}, [['', 'Non (liste séparée dans Rondes)'], ...Object.entries(SLOTS).map(([k, v]) => [k, `Oui, tournée du ${v.label.toLowerCase()}`])].map(([v, l]) => h('option', { value: v, selected: (c.tour_slot || '') === v }, l)));
   const list = h('div', { class: 'items-editor' });
   const render = () => list.replaceChildren(...items.map((it, k) => {
     const inp = (key, attrs = {}) => h('input', { value: key === 'min' || key === 'max' ? fmtNum(it[key]) : it[key] ?? '', oninput: (e) => { it[key] = key === 'min' || key === 'max' ? parseNum(e.target.value) : e.target.value; }, ...attrs });
@@ -267,16 +269,71 @@ function listEditor(c) {
     h('a', { class: 'back', href: '#/admin?t=listes' }, '‹ Listes'),
     h('div', { class: 'card form' },
       h('div', { class: 'row' }, h('label', { class: 'grow' }, 'Nom', name), h('label', {}, 'Fréquence', freq), h('label', {}, 'Jour prévu', day)),
-      h('label', {}, 'Description', desc), h('label', { class: 'check' }, active, ' Active')),
+      h('label', {}, 'Description', desc),
+      h('label', {}, 'Intégrée à la tournée de relevés', tourSel),
+      h('label', { class: 'check' }, active, ' Active')),
     h('h3', {}, 'Points de contrôle'), list,
     h('button', { class: 'btn ghost', onclick: () => { const last = items[items.length - 1]; items.push({ section: last?.section || '', label: '', type: 'check', unit: '', help: '', min: null, max: null }); render(); list.lastChild?.querySelector('.grow')?.focus(); } }, '+ Ajouter un point'),
     h('div', { class: 'quick' }, h('button', { class: 'btn big', onclick: async () => {
       try {
-        await api('/api/admin/checklists', { method: 'POST', body: { id: c.id, name: name.value, description: desc.value, frequency: freq.value, due_day: Number(day.value), active: active.checked, items } });
+        await api('/api/admin/checklists', { method: 'POST', body: { id: c.id, name: name.value, description: desc.value, frequency: freq.value, due_day: Number(day.value), active: active.checked, tour_slot: tourSel.value, items } });
         toast('Liste enregistrée', 'ok'); emit('config'); go('#/admin?t=listes');
       } catch (e) { toast(e.message, 'err'); }
     } }, 'Enregistrer la liste')),
     h('p', { class: 'muted small' }, 'Supprimer un point déjà utilisé le retire des prochaines rondes sans effacer l\'historique.'));
+}
+async function adminWeekTasks() {
+  const { weekTasks, checklists } = await api('/api/admin/config');
+  const linkOpts = [['', 'Aucun (case à cocher)'], ...Object.entries(SLOTS).map(([k, v]) => [`temp:${k}`, `Relevés de température — ${v.label.toLowerCase()} (automatique)`]),
+    ...checklists.map((c) => [`checklist:${c.id}`, `Ronde « ${c.name} » (automatique)`])];
+  const edit = async (t = { section: 'ouverture', category: 'batiment', days: '1234567', notes: '{}', needs_time: 0, needs_ot: 0, link: '', active: 1, sort: weekTasks.length + 1 }) => {
+    const label = h('input', { value: t.label || '' }), help = h('input', { value: t.help || '', placeholder: 'Précision affichée sous la tâche' });
+    const section = h('select', {}, Object.entries(SECTIONS).map(([k, v]) => h('option', { value: k, selected: t.section === k }, v.label)));
+    const cat = h('select', {}, Object.entries(CATEGORIES).map(([k, v]) => h('option', { value: k, selected: t.category === k }, v)));
+    const link = h('select', {}, linkOpts.map(([v, l]) => h('option', { value: v, selected: t.link === v }, l)));
+    const notes = taskNotes(t);
+    const dayBoxes = DAYS.map((d, i) => h('input', { type: 'checkbox', checked: t.days.includes(String(i + 1)) }));
+    const noteAll = h('input', { value: notes['*'] || '', placeholder: 'ex. 18h00' });
+    const noteDay = DAYS.map((d, i) => h('input', { value: notes[i + 1] || '', placeholder: '—' }));
+    const needsTime = h('input', { type: 'checkbox', checked: !!t.needs_time }), needsOt = h('input', { type: 'checkbox', checked: !!t.needs_ot });
+    const active = h('input', { type: 'checkbox', checked: t.active !== 0 }), sort = h('input', { type: 'number', value: t.sort ?? 0, style: { width: '5em' } });
+    await modal(t.id ? 'Modifier la tâche' : 'Nouvelle tâche', h('div', { class: 'form' },
+      h('label', {}, 'Tâche', label), h('label', {}, 'Précision', help),
+      h('div', { class: 'row' }, h('label', {}, 'Moment', section), h('label', {}, 'Catégorie', cat), h('label', {}, 'Ordre', sort)),
+      h('label', {}, 'Lien automatique', link),
+      h('div', { class: 'label' }, 'Jours', h('div', { class: 'days-grid' }, DAYS.map((d, i) => h('label', { class: 'check' }, dayBoxes[i], ` ${d.slice(0, 3)}`)))),
+      h('div', { class: 'label' }, 'Heure / mention affichée (tous les jours, ou jour par jour)', noteAll, h('div', { class: 'days-grid' }, DAYS.map((d, i) => h('label', {}, d.slice(0, 3), noteDay[i])))),
+      h('label', { class: 'check' }, needsTime, ' ⏱ Heure réglementaire (affichée dans la vue semaine)'),
+      h('label', { class: 'check' }, needsOt, " Demander les n° d'OT au moment de cocher"),
+      h('label', { class: 'check' }, active, ' Active')),
+    [{ label: 'Annuler', class: 'ghost', value: false }, { label: 'Enregistrer', onclick: async () => {
+      const n = {}; if (noteAll.value.trim()) n['*'] = noteAll.value.trim(); noteDay.forEach((x, i) => { if (x.value.trim()) n[i + 1] = x.value.trim(); });
+      try {
+        await api('/api/admin/week-tasks', { method: 'POST', body: { id: t.id, label: label.value, help: help.value, section: section.value, category: cat.value, link: link.value,
+          days: dayBoxes.map((b, i) => (b.checked ? i + 1 : '')).join(''), notes: n, needs_time: needsTime.checked, needs_ot: needsOt.checked, active: active.checked, sort: Number(sort.value) } });
+        toast('Tâche enregistrée', 'ok'); emit('config'); emit('route'); return true;
+      } catch (e) { toast(e.message, 'err'); return false; }
+    } }]);
+  };
+  const dayStr = (t) => (t.days === '1234567' ? 'tous les jours' : [...t.days].map((d) => DAYS[d - 1].slice(0, 3)).join(' '));
+  return h('div', {},
+    h('div', { class: 'view-head' }, h('p', { class: 'muted' }, "Tâches du semainier. Une tâche liée se coche toute seule quand les relevés ou la ronde correspondants sont faits."), h('button', { class: 'btn small', onclick: () => edit() }, '+ Nouvelle tâche')),
+    h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['Moment', 'Tâche', 'Jours', 'Lien', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, weekTasks.map((t) => h('tr', { class: t.active ? '' : 'voided' },
+        h('td', {}, SECTIONS[t.section].label), h('td', { class: `tname cat-${t.category}` }, t.label, t.needs_time ? ' ⏱' : ''), h('td', {}, dayStr(t)),
+        h('td', { class: 'small' }, t.link ? (linkOpts.find((o) => o[0] === t.link)?.[1] || t.link) : ''),
+        h('td', {}, h('button', { class: 'link', onclick: () => edit(t) }, 'Modifier')))))));
+}
+async function adminSettings() {
+  const { settings } = await api('/api/admin/config');
+  const form = h('input', { type: 'url', value: settings.expansive_form_url || '' }), login = h('input', { type: 'url', value: settings.expansive_login_url || '' });
+  return h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Expansive (OT)'),
+    h('label', {}, 'Lien du formulaire de création d\'OT (sans connexion)', form),
+    h('label', {}, 'Lien de connexion pour le suivi', login),
+    h('p', { class: 'muted small' }, "Ces liens apparaissent dans le registre des anomalies et au moment de traiter un NOK."),
+    h('button', { class: 'btn', onclick: async () => {
+      try { await api('/api/admin/settings', { method: 'POST', body: { expansive_form_url: form.value.trim(), expansive_login_url: login.value.trim() } }); toast('Réglages enregistrés', 'ok'); emit('config'); } catch (e) { toast(e.message, 'err'); }
+    } }, 'Enregistrer'));
 }
 async function adminAudit() {
   const rows = await api('/api/admin/audit');
@@ -293,6 +350,7 @@ export function viewAccount() {
   return h('div', { class: 'view narrow' },
     h('h2', {}, 'Mon compte'),
     h('div', { class: 'card' }, h('p', {}, h('b', {}, state.me.name), ` (${state.me.initials}) · ${ROLE[state.me.role]}`), h('p', { class: 'muted small' }, `Identifiant : ${state.me.login}`)),
+    isManager() ? h('div', { class: 'quick mobile-only' }, h('a', { class: 'btn', href: '#/pilotage' }, '📊 Pilotage'), isAdmin() ? h('a', { class: 'btn ghost', href: '#/admin' }, '⚙️ Administration') : null) : null,
     h('div', { class: 'card' }, h('h3', {}, 'Synchronisation'),
       h('p', {}, state.queue.length ? `${state.queue.length} saisie(s) en attente d'envoi.` : 'Tout est envoyé.'),
       state.queue.filter((q) => q.error).map((q) => h('p', { class: 'bad-txt small' }, `Refusée : ${q.error}`)),

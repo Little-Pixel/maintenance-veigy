@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { db, audit, seedIfEmpty, PHOTO_DIR, DATA_DIR } from './db.js';
 import { dayKey, periodKey, weekKey, mondayOf, addDays, parseDay, monthKey, SLOTS, pointSlots, slotAt } from '../public/js/period.js';
 import { exportXlsx } from './export.js';
-import { applyEcsPreset } from './presets.js';
+import { applyEcsPreset, applySemainierPreset } from './presets.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8090);
@@ -31,6 +31,7 @@ const SW = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8').replace('
 
 seedIfEmpty();
 applyEcsPreset();
+applySemainierPreset();
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'warn' }, bodyLimit: 2 * 1024 * 1024, trustProxy: true });
 await app.register(fastifyCookie);
@@ -140,7 +141,25 @@ function config() {
   const checklists = db.prepare('SELECT * FROM checklists WHERE active = 1 ORDER BY sort, name').all();
   const items = db.prepare('SELECT i.* FROM checklist_items i JOIN checklists c ON c.id = i.checklist_id WHERE i.active = 1 AND c.active = 1 ORDER BY i.sort, i.id').all();
   for (const c of checklists) c.items = items.filter((i) => i.checklist_id === c.id);
-  return { points, checklists };
+  const weekTasks = db.prepare('SELECT * FROM week_tasks WHERE active = 1 ORDER BY sort, id').all();
+  return { points, checklists, weekTasks, settings: settings() };
+}
+function settings() {
+  const m = Object.fromEntries(db.prepare("SELECT k, v FROM meta WHERE k LIKE 'expansive_%'").all().map((r) => [r.k, r.v]));
+  return { expansive_form_url: m.expansive_form_url || '', expansive_login_url: m.expansive_login_url || '' };
+}
+// Anomalie : traitement « See it, Fix it » (corrigé sur place) ou OT Expansive n°, priorité H / M / B.
+const PRIO_HMB = { H: 'haute', M: 'normale', B: 'basse' };
+function treatmentFields(a) {
+  const treatment = ['fix', 'ot'].includes(a.treatment) ? a.treatment : '';
+  const ot_number = treatment === 'ot' ? str(a.ot_number, 30) : '';
+  const priority = PRIO_HMB[a.priority] || (['basse', 'normale', 'haute', 'urgente'].includes(a.priority) ? a.priority : 'normale');
+  return { treatment, ot_number, priority };
+}
+function applyTreatment(anomalyUuid, t, uid, at) {
+  if (!t.treatment) return;
+  if (t.treatment === 'fix') db.prepare("UPDATE anomalies SET treatment = 'fix', status = 'clôturée', closed_by = ?, closed_at = ?, closure_note = CASE WHEN closure_note = '' THEN 'See it, Fix it : corrigé sur place' ELSE closure_note END WHERE uuid = ?").run(uid, at, anomalyUuid);
+  else db.prepare("UPDATE anomalies SET treatment = 'ot', ot_number = ?, status = CASE WHEN status = 'ouverte' THEN 'en cours' ELSE status END WHERE uuid = ?").run(t.ot_number, anomalyUuid);
 }
 app.get('/api/bootstrap', { preHandler: guard('tech', { allowMustChange: true }) }, async (req) => ({
   me: req.user, version: VERSION, server_time: iso(), ...config(),
@@ -156,7 +175,11 @@ function statusFor(d) {
     WHERE r.voided_by IS NULL AND r.day BETWEEN ? AND ? ORDER BY r.taken_at`).all(weekStart < monthStart ? weekStart : monthStart, weekEnd > monthEnd ? weekEnd : monthEnd);
   const runs = db.prepare(`SELECT r.id, r.uuid, r.checklist_id, r.period, r.done_at, r.nok_count, r.validated_at, u.initials
     FROM runs r JOIN users u ON u.id = r.user_id WHERE r.period IN (?,?,?) OR (r.period BETWEEN ? AND ?)`).all(day, week, month, weekStart, weekEnd);
-  return { day, week, month, weekStart, readings, runs };
+  const tasks = db.prepare(`SELECT t.id, t.uuid, t.task_id, t.day, t.done_at, t.ot, t.comment, t.user_id, t.check_ok, t.check_comment, t.check_at, u.initials, c.name check_name
+    FROM task_done t JOIN users u ON u.id = t.user_id LEFT JOIN users c ON c.id = t.check_by WHERE t.voided_by IS NULL AND t.day BETWEEN ? AND ? ORDER BY t.done_at`).all(weekStart, weekEnd);
+  const infos = db.prepare('SELECT i.id, i.uuid, i.day, i.at, i.text, u.initials, u.name FROM day_infos i JOIN users u ON u.id = i.user_id WHERE i.day BETWEEN ? AND ? ORDER BY i.at').all(weekStart, weekEnd);
+  const visas = db.prepare('SELECT v.kind, v.at, u.name FROM week_visas v JOIN users u ON u.id = v.user_id WHERE v.week = ?').all(week);
+  return { day, week, month, weekStart, readings, runs, tasks, infos, visas };
 }
 app.get('/api/status', { preHandler: tech }, async (req) => {
   const d = req.query.day ? parseDay(String(req.query.day)) : now();
@@ -170,7 +193,9 @@ const insAnomaly = db.prepare(`INSERT OR IGNORE INTO anomalies (uuid, title, des
   VALUES (@uuid,@title,@description,@zone,@priority,@source,@source_ref,@photo,@created_by,@created_at)`);
 const insRun = db.prepare(`INSERT OR IGNORE INTO runs (uuid, checklist_id, period, user_id, started_at, done_at, comment, nok_count)
   VALUES (@uuid,@checklist_id,@period,@user_id,@started_at,@done_at,@comment,@nok_count)`);
-const insAnswer = db.prepare(`INSERT INTO run_answers (run_id, item_id, label, status, value, comment, photo) VALUES (?,?,?,?,?,?,?)`);
+const insAnswer = db.prepare(`INSERT INTO run_answers (run_id, item_id, label, status, value, comment, photo, treatment, ot_number, priority) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+const insTaskDone = db.prepare(`INSERT OR IGNORE INTO task_done (uuid, task_id, day, user_id, done_at, ot, comment) VALUES (?,?,?,?,?,?,?)`);
+const insInfo = db.prepare(`INSERT OR IGNORE INTO day_infos (uuid, day, user_id, at, text) VALUES (?,?,?,?,?)`);
 
 function clientTime(v) {
   const d = new Date(v);
@@ -205,7 +230,9 @@ app.post('/api/sync', { preHandler: tech }, async (req) => {
       try {
         if (!uuidOk(a.uuid)) fail(400, 'uuid');
         if (!str(a.title)) fail(400, 'Titre manquant');
-        insAnomaly.run({ uuid: a.uuid, title: str(a.title, 200), description: str(a.description), zone: str(a.zone, 100), priority: ['basse', 'normale', 'haute', 'urgente'].includes(a.priority) ? a.priority : 'normale', source: 'manuel', source_ref: null, photo: photoRef(a.photo), created_by: uid, created_at: iso(clientTime(a.created_at)) });
+        const tr = treatmentFields(a), at = iso(clientTime(a.created_at));
+        const res = insAnomaly.run({ uuid: a.uuid, title: str(a.title, 200), description: str(a.description), zone: str(a.zone, 100), priority: tr.priority, source: 'manuel', source_ref: null, photo: photoRef(a.photo), created_by: uid, created_at: at });
+        if (res.changes) applyTreatment(a.uuid, tr, uid, at);
         accepted.push(a.uuid);
       } catch (e) { rejected.push({ uuid: a.uuid, error: e.message }); }
     }
@@ -227,21 +254,86 @@ app.post('/api/sync', { preHandler: tech }, async (req) => {
             if (v === null) status = 'na';
             else status = (it.min !== null && v < it.min) || (it.max !== null && v > it.max) ? 'nok' : 'value';
           } else status = value ? 'value' : 'na';
-          answers.push({ it, status, value, comment: str(a.comment), photo: photoRef(a.photo) });
+          answers.push({ it, status, value, comment: str(a.comment), photo: photoRef(a.photo), tr: treatmentFields(a) });
         }
         const nok = answers.filter((a) => a.status === 'nok');
         const run = insRun.run({ uuid: r.uuid, checklist_id: c.id, period: periodKey(c.frequency, t), user_id: uid, started_at: r.started_at ? iso(clientTime(r.started_at)) : null, done_at: iso(t), comment: str(r.comment), nok_count: nok.length });
-        for (const a of answers) insAnswer.run(run.lastInsertRowid, a.it.id, a.it.label, a.status, a.value, a.comment, a.photo);
+        for (const a of answers) {
+          const tr = a.status === 'nok' ? a.tr : { treatment: '', ot_number: '', priority: '' };
+          insAnswer.run(run.lastInsertRowid, a.it.id, a.it.label, a.status, a.value, a.comment, a.photo, tr.treatment, tr.ot_number, tr.priority);
+        }
         for (const a of nok) {
           const detail = a.it.type === 'number' ? ` : ${fr(a.value)} ${a.it.unit}`.trimEnd() : '';
-          insAnomaly.run({ uuid: derivedUuid(r.uuid, `i${a.it.id}`), title: `${a.it.label}${detail}`, description: a.comment, zone: a.it.section || c.name, priority: 'normale', source: c.name, source_ref: r.uuid, photo: a.photo, created_by: uid, created_at: iso(t) });
+          const au = derivedUuid(r.uuid, `i${a.it.id}`);
+          insAnomaly.run({ uuid: au, title: `${a.it.label}${detail}`, description: a.comment, zone: a.it.section || '', priority: a.tr.priority, source: c.name, source_ref: r.uuid, photo: a.photo, created_by: uid, created_at: iso(t) });
+          applyTreatment(au, a.tr, uid, iso(t));
         }
         accepted.push(r.uuid);
       } catch (e) { rejected.push({ uuid: r.uuid, error: e.message }); }
     }
+    for (const k of (body.tasks || []).slice(0, 300)) {
+      try {
+        if (!uuidOk(k.uuid)) fail(400, 'uuid');
+        const task = db.prepare('SELECT * FROM week_tasks WHERE id = ?').get(k.task_id);
+        if (!task) fail(400, 'Tâche inconnue');
+        const t = clientTime(k.done_at);
+        insTaskDone.run(k.uuid, task.id, dayKey(t), uid, iso(t), str(k.ot, 200), str(k.comment, 500));
+        accepted.push(k.uuid);
+      } catch (e) { rejected.push({ uuid: k.uuid, error: e.message }); }
+    }
+    for (const n of (body.infos || []).slice(0, 100)) {
+      try {
+        if (!uuidOk(n.uuid)) fail(400, 'uuid');
+        if (!str(n.text)) fail(400, 'Texte vide');
+        const t = clientTime(n.at);
+        insInfo.run(n.uuid, dayKey(t), uid, iso(t), str(n.text, 1000));
+        accepted.push(n.uuid);
+      } catch (e) { rejected.push({ uuid: n.uuid, error: e.message }); }
+    }
   });
   tx();
   return { accepted, rejected, status: statusFor(now()) };
+});
+
+// ------------------------------------------------------------------ semainier
+app.post('/api/tasks/:id/void', { preHandler: tech }, async (req) => {
+  const t = db.prepare('SELECT * FROM task_done WHERE id = ? AND voided_by IS NULL').get(req.params.id);
+  if (!t) fail(404, 'Introuvable');
+  if (ROLE_RANK[req.user.role] < 2 && (t.user_id !== req.user.id || t.day !== dayKey())) fail(403, 'Tu ne peux décocher que tes propres tâches du jour.');
+  db.prepare('UPDATE task_done SET voided_by = ?, voided_at = ? WHERE id = ?').run(req.user.id, iso(), t.id);
+  audit(req.user.id, 'tâche décochée', { id: t.id });
+  return { ok: true };
+});
+app.post('/api/tasks/:id/check', { preHandler: manager }, async (req) => {
+  const ok = req.body?.ok ? 1 : 0, comment = str(req.body?.comment, 500);
+  if (!ok && !comment) fail(400, "Décris l'écart constaté.");
+  const r = db.prepare('UPDATE task_done SET check_by = ?, check_at = ?, check_ok = ?, check_comment = ? WHERE id = ? AND voided_by IS NULL').run(req.user.id, iso(), ok, comment, req.params.id);
+  if (!r.changes) fail(404, 'Introuvable');
+  audit(req.user.id, 'contre-visite', { id: req.params.id, ok });
+  return { ok: true };
+});
+app.post('/api/week-visa', { preHandler: manager }, async (req) => {
+  const week = str(req.body?.week, 10), kind = req.body?.kind;
+  if (!/^\d{4}-W\d{2}$/.test(week) || !['maintenance', 'hs'].includes(kind)) fail(400, 'Requête invalide');
+  db.prepare('INSERT OR REPLACE INTO week_visas (week, kind, user_id, at) VALUES (?,?,?,?)').run(week, kind, req.user.id, iso());
+  audit(req.user.id, 'visa hebdomadaire', { week, kind });
+  return { ok: true };
+});
+app.post('/api/anomalies/:id/treatment', { preHandler: tech }, async (req) => {
+  const a = db.prepare('SELECT * FROM anomalies WHERE id = ?').get(req.params.id);
+  if (!a) fail(404, 'Introuvable');
+  const tr = treatmentFields(req.body || {});
+  if (!tr.treatment) fail(400, 'Choisis un traitement.');
+  if (tr.treatment === 'ot' && !tr.ot_number) fail(400, "Indique le n° d'OT Expansive.");
+  db.prepare('UPDATE anomalies SET priority = ? WHERE id = ?').run(tr.priority, a.id);
+  applyTreatment(a.uuid, tr, req.user.id, iso());
+  db.prepare('INSERT INTO anomaly_notes (anomaly_id, user_id, text, status, at) VALUES (?,?,?,?,?)').run(a.id, req.user.id, tr.treatment === 'fix' ? 'See it, Fix it : corrigé sur place' : `OT Expansive n° ${tr.ot_number}`, null, iso());
+  return { ok: true };
+});
+app.post('/api/anomalies/:id/visa', { preHandler: manager }, async (req) => {
+  const r = db.prepare('UPDATE anomalies SET mod_visa_by = ?, mod_visa_at = ? WHERE id = ? AND mod_visa_at IS NULL').run(req.user.id, iso(), req.params.id);
+  if (!r.changes) fail(404, 'Déjà visée ou introuvable');
+  return { ok: true };
 });
 
 // ------------------------------------------------------------------ photos
@@ -321,11 +413,11 @@ app.post('/api/runs/validate-many', { preHandler: manager }, async (req) => {
 
 app.get('/api/anomalies', { preHandler: tech }, async (req) => {
   const st = req.query.status === 'toutes' ? '' : req.query.status === 'clôturée' ? "WHERE a.status = 'clôturée'" : "WHERE a.status <> 'clôturée'";
-  return db.prepare(`SELECT a.*, u.name created_name, u.initials, c.name closed_name FROM anomalies a JOIN users u ON u.id = a.created_by LEFT JOIN users c ON c.id = a.closed_by
+  return db.prepare(`SELECT a.*, u.name created_name, u.initials, c.name closed_name, m.initials visa_initials FROM anomalies a JOIN users u ON u.id = a.created_by LEFT JOIN users c ON c.id = a.closed_by LEFT JOIN users m ON m.id = a.mod_visa_by
     ${st} ORDER BY CASE a.priority WHEN 'urgente' THEN 0 WHEN 'haute' THEN 1 WHEN 'normale' THEN 2 ELSE 3 END, a.created_at DESC LIMIT 500`).all();
 });
 app.get('/api/anomalies/:id', { preHandler: tech }, async (req) => {
-  const a = db.prepare(`SELECT a.*, u.name created_name, c.name closed_name FROM anomalies a JOIN users u ON u.id = a.created_by LEFT JOIN users c ON c.id = a.closed_by WHERE a.id = ?`).get(req.params.id);
+  const a = db.prepare(`SELECT a.*, u.name created_name, c.name closed_name, m.name visa_name FROM anomalies a JOIN users u ON u.id = a.created_by LEFT JOIN users c ON c.id = a.closed_by LEFT JOIN users m ON m.id = a.mod_visa_by WHERE a.id = ?`).get(req.params.id);
   if (!a) fail(404, 'Introuvable');
   a.notes = db.prepare('SELECT n.*, u.name user_name FROM anomaly_notes n JOIN users u ON u.id = n.user_id WHERE anomaly_id = ? ORDER BY n.at').all(a.id);
   return a;
@@ -445,7 +537,31 @@ app.get('/api/admin/config', { preHandler: admin }, async () => {
   const checklists = db.prepare('SELECT * FROM checklists ORDER BY active DESC, sort, name').all();
   const items = db.prepare('SELECT * FROM checklist_items ORDER BY sort, id').all();
   for (const c of checklists) c.items = items.filter((i) => i.checklist_id === c.id);
-  return { points, checklists };
+  const weekTasks = db.prepare('SELECT * FROM week_tasks ORDER BY active DESC, sort, id').all();
+  return { points, checklists, weekTasks, settings: settings() };
+});
+app.post('/api/admin/week-tasks', { preHandler: admin }, async (req) => {
+  const b = req.body || {};
+  const notes = {};
+  for (const [k, v] of Object.entries(b.notes || {})) if (/^[1-7*]$/.test(k) && str(v, 40)) notes[k] = str(v, 40);
+  const link = /^(temp:(matin|midi|soir)|checklist:\d+)?$/.test(b.link || '') ? b.link || '' : '';
+  const row = { section: ['ouverture', 'midi', 'soir'].includes(b.section) ? b.section : 'ouverture', category: str(b.category, 20) || 'batiment', label: str(b.label, 150), help: str(b.help, 300),
+    days: [...new Set(String(b.days || '').replace(/[^1-7]/g, ''))].sort().join(''), notes: JSON.stringify(notes), needs_time: b.needs_time ? 1 : 0, needs_ot: b.needs_ot ? 1 : 0, link,
+    sort: Math.round(num(b.sort) || 0), active: b.active === false ? 0 : 1 };
+  if (!row.label) fail(400, 'Libellé obligatoire.');
+  if (!row.days) fail(400, 'Choisis au moins un jour.');
+  if (b.id) db.prepare('UPDATE week_tasks SET section=@section,category=@category,label=@label,help=@help,days=@days,notes=@notes,needs_time=@needs_time,needs_ot=@needs_ot,link=@link,sort=@sort,active=@active WHERE id=@id').run({ ...row, id: b.id });
+  else row.id = db.prepare('INSERT INTO week_tasks (section,category,label,help,days,notes,needs_time,needs_ot,link,sort,active) VALUES (@section,@category,@label,@help,@days,@notes,@needs_time,@needs_ot,@link,@sort,@active)').run(row).lastInsertRowid;
+  audit(req.user.id, 'tâche semainier enregistrée', row);
+  return { ok: true };
+});
+app.post('/api/admin/settings', { preHandler: admin }, async (req) => {
+  for (const k of ['expansive_form_url', 'expansive_login_url']) {
+    const v = str(req.body?.[k], 300);
+    if (v && !/^https:\/\//.test(v)) fail(400, 'Adresse https:// attendue.');
+    db.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').run(k, v);
+  }
+  return { ok: true };
 });
 const FREQS = ['daily', 'weekly', 'monthly'];
 function dueDayFor(freq, v) { const n = Math.round(num(v) || 1); return freq === 'weekly' ? Math.min(7, Math.max(1, n)) : freq === 'monthly' ? Math.min(31, Math.max(1, n)) : 1; }
@@ -465,13 +581,14 @@ app.post('/api/admin/points', { preHandler: admin }, async (req) => {
 app.post('/api/admin/checklists', { preHandler: admin }, async (req) => {
   const b = req.body || {};
   const f = FREQS.includes(b.frequency) ? b.frequency : 'daily';
-  const row = { name: str(b.name, 120), description: str(b.description, 500), frequency: f, due_day: dueDayFor(f, b.due_day), sort: Math.round(num(b.sort) || 0), active: b.active === false ? 0 : 1 };
+  const row = { name: str(b.name, 120), description: str(b.description, 500), frequency: f, due_day: dueDayFor(f, b.due_day), sort: Math.round(num(b.sort) || 0), active: b.active === false ? 0 : 1,
+    tour_slot: f === 'daily' && SLOTS[b.tour_slot] ? b.tour_slot : '' };
   if (!row.name) fail(400, 'Nom obligatoire.');
   const items = Array.isArray(b.items) ? b.items : [];
   let id = b.id;
   db.transaction(() => {
-    if (id) db.prepare('UPDATE checklists SET name=@name,description=@description,frequency=@frequency,due_day=@due_day,sort=@sort,active=@active WHERE id=@id').run({ ...row, id });
-    else id = db.prepare('INSERT INTO checklists (name,description,frequency,due_day,sort,active) VALUES (@name,@description,@frequency,@due_day,@sort,@active)').run(row).lastInsertRowid;
+    if (id) db.prepare('UPDATE checklists SET name=@name,description=@description,frequency=@frequency,due_day=@due_day,sort=@sort,active=@active,tour_slot=@tour_slot WHERE id=@id').run({ ...row, id });
+    else id = db.prepare('INSERT INTO checklists (name,description,frequency,due_day,sort,active,tour_slot) VALUES (@name,@description,@frequency,@due_day,@sort,@active,@tour_slot)').run(row).lastInsertRowid;
     // Les items déjà utilisés ne sont jamais supprimés (historique) : on les désactive.
     const keep = new Set();
     items.forEach((it, i) => {

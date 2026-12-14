@@ -2,6 +2,7 @@ import { h, $, toast, api, state, on, emit, loadBootstrap, sync, refreshStatus, 
 import { kv } from './store.js';
 import * as T from './views-terrain.js';
 import * as P from './views-pilotage.js';
+import * as S from './views-semainier.js';
 
 const app = $('#app');
 
@@ -44,10 +45,11 @@ function mustChangeScreen() {
 const NAV = [
   ['#/', '🏠', 'Accueil', () => true],
   ['#/releves', '🌡️', 'Relevés', () => true],
+  ['#/semainier', '📋', 'Semainier', () => true],
   ['#/rondes', '✅', 'Rondes', () => true],
   ['#/anomalies', '⚠️', 'Anomalies', () => true],
-  ['#/pilotage', '📊', 'Pilotage', isManager],
-  ['#/admin', '⚙️', 'Admin', isAdmin],
+  ['#/pilotage', '📊', 'Pilotage', isManager, 'desk'],
+  ['#/admin', '⚙️', 'Admin', isAdmin, 'desk'],
   ['#/compte', '👤', 'Compte', () => true],
 ];
 function shell() {
@@ -59,7 +61,7 @@ function shell() {
     syncBtn.title = state.syncError || '';
   };
   on('sync', updSync); on('change', updSync); updSync();
-  const nav = h('nav', { class: 'nav' }, NAV.filter((n) => n[3]()).map(([href, ico, label]) => h('a', { href, 'data-href': href }, h('span', {}, ico), h('small', {}, label))));
+  const nav = h('nav', { class: 'nav' }, NAV.filter((n) => n[3]()).map(([href, ico, label, cls]) => h('a', { href, 'data-href': href, class: cls || '' }, h('span', {}, ico), h('small', {}, label))));
   app.replaceChildren(h('header', { class: 'top' }, h('a', { class: 'logo', href: '#/' }, h('img', { src: '/icons/icon-192.png', alt: '' }), 'Maintenance'), syncBtn), h('main', { id: 'main' }), nav);
 }
 
@@ -73,7 +75,7 @@ async function route() {
   const token = ++routeToken;
   document.querySelectorAll('.nav a').forEach((a) => {
     const href = a.dataset.href.slice(1);
-    a.classList.toggle('on', href === '/' ? path === '/' : path.startsWith(href) || (href === '/releves' && path.startsWith('/historique')) || (href === '/rondes' && path.startsWith('/semainier')));
+    a.classList.toggle('on', href === '/' ? path === '/' : path.startsWith(href) || (href === '/releves' && path.startsWith('/historique')) || (href === '/compte' && /^\/(pilotage|admin)/.test(path) && window.innerWidth < 900));
   });
   const main = $('#main');
   let view;
@@ -82,8 +84,8 @@ async function route() {
     if (!a) view = T.viewHome();
     else if (a === 'releves') view = b ? T.viewReading(b, params) : T.viewPoints(params);
     else if (a === 'historique') view = await T.viewHistory(params);
-    else if (a === 'rondes') view = b ? await T.viewRun(b) : T.viewChecklists();
-    else if (a === 'semainier') view = await T.viewWeek(params);
+    else if (a === 'rondes') view = b ? await T.viewRun(b, params) : T.viewChecklists();
+    else if (a === 'semainier') view = b === 'semaine' ? await S.viewWeekGrid(params) : await S.viewDay(params);
     else if (a === 'anomalies') view = b === 'nouvelle' ? T.viewNewAnomaly() : b ? await T.viewAnomaly(b) : await T.viewAnomalies(params);
     else if (a === 'pilotage' && isManager()) view = b === 'validation' ? await P.viewValidation(params) : b === 'ronde' ? await P.viewRunDetail(seg[2]) : b === 'export' ? P.viewExport() : await P.viewDashboard();
     else if (a === 'admin' && isAdmin()) view = await P.viewAdmin(params);

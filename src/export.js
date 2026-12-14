@@ -100,15 +100,41 @@ export async function exportXlsx(from, to) {
     if (a.status === 'nok') row.getCell('st').fill = BAD;
   }
 
-  // 4. Anomalies (créées sur la période ou encore ouvertes)
-  const an = db.prepare(`SELECT a.*, u.name created_name, c.name closed_name FROM anomalies a JOIN users u ON u.id = a.created_by LEFT JOIN users c ON c.id = a.closed_by
+  // 4. Semainier (tâches cochées, contre-visites) et infos du jour
+  const DAYS = ['', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
+  const SECT = { ouverture: 'Ouverture', midi: 'Midi', soir: 'Soir' };
+  const done = db.prepare(`SELECT d.*, t.label, t.section, u.name user_name, u.initials, c.name check_name, v.name void_name FROM task_done d JOIN week_tasks t ON t.id = d.task_id
+    JOIN users u ON u.id = d.user_id LEFT JOIN users c ON c.id = d.check_by LEFT JOIN users v ON v.id = d.voided_by WHERE d.day BETWEEN ? AND ? ORDER BY d.done_at`).all(from, to);
+  const ws = sheet(wb, 'Semainier', [{ header: 'Jour', key: 'day', width: 12 }, { header: 'Moment', key: 'sec', width: 11 }, { header: 'Tâche', key: 'label', width: 36 },
+    { header: 'Fait par', key: 'user', width: 20 }, { header: 'Heure', key: 'at', width: 9 }, { header: 'N° OT', key: 'ot', width: 16 }, { header: 'Commentaire', key: 'comment', width: 28 },
+    { header: 'Contre-visite', key: 'cv', width: 34 }, { header: 'Décochée', key: 'void', width: 20 }]);
+  for (const d of done) {
+    const row = ws.addRow({ day: fmtDate(`${d.day}T12:00:00`), sec: SECT[d.section], label: d.label, user: d.user_name,
+      at: new Date(d.done_at).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }), ot: d.ot, comment: d.comment,
+      cv: d.check_at ? `${d.check_ok ? 'Conforme' : 'NON CONFORME'} — ${d.check_name}${d.check_comment ? ' : ' + d.check_comment : ''}` : '', void: d.voided_by ? d.void_name : '' });
+    row.getCell('day').numFmt = 'ddd dd/mm/yyyy';
+    if (d.check_at && !d.check_ok) row.getCell('cv').fill = BAD;
+    if (d.voided_by) row.font = { strike: true, color: { argb: 'FF999999' } };
+  }
+  const infos = db.prepare('SELECT i.*, u.name FROM day_infos i JOIN users u ON u.id = i.user_id WHERE i.day BETWEEN ? AND ? ORDER BY i.at').all(from, to);
+  const is = sheet(wb, 'Infos du jour', [{ header: 'Date et heure', key: 'at', width: 18 }, { header: 'Par', key: 'name', width: 20 }, { header: 'Intervention / info', key: 'text', width: 80 }]);
+  for (const i of infos) { const r = is.addRow({ at: fmtDate(i.at), name: i.name, text: i.text }); r.getCell('at').numFmt = 'dd/mm/yyyy hh:mm'; }
+  const visas = db.prepare('SELECT v.*, u.name FROM week_visas v JOIN users u ON u.id = v.user_id ORDER BY v.week').all();
+  if (visas.length) {
+    const vs = sheet(wb, 'Visas hebdo', [{ header: 'Semaine', key: 'week', width: 10 }, { header: 'Visa', key: 'kind', width: 26 }, { header: 'Par', key: 'name', width: 20 }, { header: 'Le', key: 'at', width: 18 }]);
+    for (const v of visas) { const r = vs.addRow({ week: v.week, kind: v.kind === 'hs' ? 'H&S Manager' : 'Responsable maintenance', name: v.name, at: fmtDate(v.at) }); r.getCell('at').numFmt = 'dd/mm/yyyy hh:mm'; }
+  }
+
+  // 5. Anomalies (créées sur la période ou encore ouvertes)
+  const an = db.prepare(`SELECT a.*, u.name created_name, c.name closed_name, m.name visa_name FROM anomalies a JOIN users u ON u.id = a.created_by LEFT JOIN users c ON c.id = a.closed_by LEFT JOIN users m ON m.id = a.mod_visa_by
     WHERE substr(a.created_at,1,10) BETWEEN ? AND ? OR a.status <> 'clôturée' ORDER BY a.created_at`).all(from, to);
   const as = sheet(wb, 'Anomalies', [{ header: 'N°', key: 'id', width: 6 }, { header: 'Ouverte le', key: 'at', width: 18 }, { header: 'Titre', key: 'title', width: 40 },
     { header: 'Zone', key: 'zone', width: 18 }, { header: 'Priorité', key: 'prio', width: 10 }, { header: 'Origine', key: 'src', width: 22 }, { header: 'Description', key: 'desc', width: 34 },
-    { header: 'Signalée par', key: 'by', width: 20 }, { header: 'Statut', key: 'st', width: 11 }, { header: 'Clôturée le', key: 'cat', width: 18 },
+    { header: 'Signalée par', key: 'by', width: 20 }, { header: 'Traitement', key: 'tr', width: 24 }, { header: 'Visa MOD', key: 'visa', width: 18 }, { header: 'Statut', key: 'st', width: 11 }, { header: 'Clôturée le', key: 'cat', width: 18 },
     { header: 'Clôturée par', key: 'cby', width: 20 }, { header: 'Action réalisée', key: 'note', width: 40 }]);
   for (const a of an) {
-    const row = as.addRow({ id: a.id, at: fmtDate(a.created_at), title: a.title, zone: a.zone, prio: a.priority, src: a.source, desc: a.description, by: a.created_name,
+    const row = as.addRow({ id: a.id, at: fmtDate(a.created_at), title: a.title, zone: a.zone, prio: { haute: 'H', urgente: 'H', normale: 'M', basse: 'B' }[a.priority], src: a.source, desc: a.description, by: a.created_name,
+      tr: a.treatment === 'fix' ? 'See it, Fix it' : a.treatment === 'ot' ? `OT Expansive n° ${a.ot_number || '?'}` : '', visa: a.visa_name || '',
       st: a.status, cat: a.closed_at ? fmtDate(a.closed_at) : '', cby: a.closed_name || '', note: a.closure_note });
     row.getCell('at').numFmt = row.getCell('cat').numFmt = 'dd/mm/yyyy hh:mm';
     if (a.status !== 'clôturée') row.getCell('st').fill = BAD;

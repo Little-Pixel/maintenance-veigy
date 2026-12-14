@@ -82,13 +82,13 @@ export const isAdmin = () => state.me?.role === 'admin';
 export async function loadBootstrap() {
   try {
     const b = await api('/api/bootstrap');
-    Object.assign(state, { me: b.me, points: b.points, checklists: b.checklists, version: b.version });
+    Object.assign(state, { me: b.me, points: b.points, checklists: b.checklists, weekTasks: b.weekTasks || [], settings: b.settings || {}, version: b.version });
     await kv.set('bootstrap', b);
   } catch (e) {
     if (e.status) throw e; // 401 / 403 : pas de cache
     const b = await kv.get('bootstrap');
     if (!b) throw e;
-    Object.assign(state, { me: b.me, points: b.points, checklists: b.checklists, version: b.version });
+    Object.assign(state, { me: b.me, points: b.points, checklists: b.checklists, weekTasks: b.weekTasks || [], settings: b.settings || {}, version: b.version });
   }
   state.status = (await kv.get('status')) || null;
   state.lastSync = (await kv.get('lastSync')) || null;
@@ -116,7 +116,7 @@ export async function sync() {
       await photos.markUploaded(p.uuid);
     }
     const q = await outbox.all();
-    const body = { readings: q.filter((x) => x.kind === 'reading'), runs: q.filter((x) => x.kind === 'run'), anomalies: q.filter((x) => x.kind === 'anomaly') };
+    const body = { readings: q.filter((x) => x.kind === 'reading'), runs: q.filter((x) => x.kind === 'run'), anomalies: q.filter((x) => x.kind === 'anomaly'), tasks: q.filter((x) => x.kind === 'task'), infos: q.filter((x) => x.kind === 'info') };
     const r = await api('/api/sync', { method: 'POST', body });
     await outbox.remove(r.accepted);
     for (const rej of r.rejected) {
@@ -175,13 +175,61 @@ export function checklistDone(c, now = new Date()) {
   if (local) return { ...local, pending: true, initials: state.me.initials };
   return (state.status?.runs || []).find((r) => r.checklist_id === c.id && r.period === per) || null;
 }
+// ------------------------------------------------------------------ semainier
+export const SECTIONS = { ouverture: { label: 'Ouverture', hint: 'à terminer avant 10h00', until: 10 }, midi: { label: 'Midi / début d\'après-midi', hint: '', until: 16 }, soir: { label: 'Soir', hint: '', until: 24 } };
+export const CATEGORIES = { securite: 'Sécurité', piscine: 'Piscine / eau', legionelle: 'Légionelle (ECS)', batiment: 'Bâtiment', activites: 'Activités', exterieur: 'Extérieur / déchets', ot: 'OT Expansive' };
+export const weekday = (d) => d.getDay() || 7;
+export const taskNotes = (t) => { try { return JSON.parse(t.notes || '{}'); } catch { return {}; } };
+export const taskNote = (t, d) => { const n = taskNotes(t); return n[weekday(d)] ?? n['*'] ?? ''; };
+export const tasksForDay = (d, list = state.weekTasks) => list.filter((t) => t.days.includes(String(weekday(d))));
+// Coches d'un jour (serveur + saisies en attente) ; status = données de la semaine concernée.
+export function taskDone(t, dk, status = state.status, withQueue = true) {
+  const srv = (status?.tasks || []).filter((x) => x.task_id === t.id && x.day === dk);
+  const local = withQueue ? state.queue.filter((q) => q.kind === 'task' && q.task_id === t.id && dayKey(new Date(q.done_at)) === dk).map((q) => ({ ...q, pending: true, initials: state.me.initials })) : [];
+  return [...srv, ...local];
+}
+// Tâche liée à un autre module : relevés d'un créneau, ou ronde du jour.
+export function linkedState(t, d, status = state.status, withQueue = true) {
+  const dk = dayKey(d);
+  if (t.link.startsWith('temp:')) {
+    const sl = t.link.slice(5);
+    const pts = state.points.filter((p) => pointSlots(p).includes(sl));
+    if (!pts.length) return null;
+    const rs = (status?.readings || []).filter((r) => r.day === dk).concat(withQueue ? state.queue.filter((q) => q.kind === 'reading' && dayKey(new Date(q.taken_at)) === dk).map((q) => ({ ...q, initials: state.me.initials })) : []);
+    const done = pts.filter((p) => rs.some((r) => r.point_id === p.id && (r.slot || slotAt(new Date(r.taken_at), pointSlots(p))) === sl));
+    const last = rs.filter((r) => pts.some((p) => p.id === r.point_id)).sort((a, b) => a.taken_at.localeCompare(b.taken_at)).pop();
+    const tour = state.checklists.find((c) => c.tour_slot === sl);
+    const tourDone = tour ? !!((status?.runs || []).find((r) => r.checklist_id === tour.id && r.period === dk) || (withQueue && state.queue.find((q) => q.kind === 'run' && q.checklist_id === tour.id && dayKey(new Date(q.done_at)) === dk))) : true;
+    return { n: done.length + (tour && tourDone ? 1 : 0), total: pts.length + (tour ? 1 : 0), done: done.length === pts.length && tourDone, last, href: `#/releves?c=${sl}` };
+  }
+  if (t.link.startsWith('checklist:')) {
+    const id = Number(t.link.slice(10));
+    const r = (status?.runs || []).find((x) => x.checklist_id === id && x.period === dk)
+      || (withQueue ? state.queue.filter((q) => q.kind === 'run' && q.checklist_id === id && dayKey(new Date(q.done_at)) === dk).map((q) => ({ ...q, initials: state.me.initials }))[0] : null);
+    return { n: r ? 1 : 0, total: 1, done: !!r, last: r ? { initials: r.initials, taken_at: r.done_at, nok: r.nok_count } : null, href: `#/rondes/${id}` };
+  }
+  return null;
+}
+export function semainierSummary(now = new Date()) {
+  const dk = dayKey(now), out = [];
+  for (const [sec, info] of Object.entries(SECTIONS)) {
+    const list = tasksForDay(now).filter((t) => t.section === sec && !t.link);
+    if (!list.length) continue;
+    const n = list.filter((t) => taskDone(t, dk).length).length;
+    const startH = sec === 'ouverture' ? 0 : sec === 'midi' ? 11 : 16;
+    const st = n === list.length ? 'done' : now.getHours() >= info.until ? 'late' : now.getHours() >= startH ? 'due' : 'upcoming';
+    out.push({ section: sec, label: info.label, n, total: list.length, state: st });
+  }
+  return out;
+}
+
 export function todo(now = new Date()) {
   const items = [];
   for (const p of state.points) {
     const st = pointStatus(p, now);
     items.push({ type: 'point', obj: p, done: st.done, state: st.state, slots: st.slots, slot: st.slot });
   }
-  for (const c of state.checklists) {
+  for (const c of state.checklists.filter((x) => !x.tour_slot)) {
     const done = checklistDone(c, now);
     items.push({ type: 'checklist', obj: c, done, state: taskState(c, done, now) });
   }

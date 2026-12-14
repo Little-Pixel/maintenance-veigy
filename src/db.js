@@ -151,6 +151,59 @@ const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.nam
 if (!cols('points').includes('slots')) db.exec("ALTER TABLE points ADD COLUMN slots TEXT NOT NULL DEFAULT ''");
 if (!cols('readings').includes('slot')) db.exec("ALTER TABLE readings ADD COLUMN slot TEXT NOT NULL DEFAULT ''");
 db.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
+if (!cols('checklists').includes('tour_slot')) db.exec("ALTER TABLE checklists ADD COLUMN tour_slot TEXT NOT NULL DEFAULT ''");
+for (const [c, def] of [['treatment', "TEXT NOT NULL DEFAULT ''"], ['ot_number', "TEXT NOT NULL DEFAULT ''"], ['mod_visa_by', 'INTEGER'], ['mod_visa_at', 'TEXT']]) {
+  if (!cols('anomalies').includes(c)) db.exec(`ALTER TABLE anomalies ADD COLUMN ${c} ${def}`);
+}
+for (const [c, def] of [['treatment', "TEXT NOT NULL DEFAULT ''"], ['ot_number', "TEXT NOT NULL DEFAULT ''"], ['priority', "TEXT NOT NULL DEFAULT ''"]]) {
+  if (!cols('run_answers').includes(c)) db.exec(`ALTER TABLE run_answers ADD COLUMN ${c} ${def}`);
+}
+// Semainier : tâches planifiées par jour de semaine, cochées avec initiales + heure.
+db.exec(`
+CREATE TABLE IF NOT EXISTS week_tasks (
+  id INTEGER PRIMARY KEY,
+  section TEXT NOT NULL DEFAULT 'ouverture' CHECK (section IN ('ouverture','midi','soir')),
+  category TEXT NOT NULL DEFAULT 'batiment',
+  label TEXT NOT NULL,
+  help TEXT NOT NULL DEFAULT '',
+  days TEXT NOT NULL DEFAULT '1234567',
+  notes TEXT NOT NULL DEFAULT '{}',
+  needs_time INTEGER NOT NULL DEFAULT 0,
+  needs_ot INTEGER NOT NULL DEFAULT 0,
+  link TEXT NOT NULL DEFAULT '',
+  sort INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS task_done (
+  id INTEGER PRIMARY KEY,
+  uuid TEXT NOT NULL UNIQUE,
+  task_id INTEGER NOT NULL REFERENCES week_tasks(id),
+  day TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  done_at TEXT NOT NULL,
+  received_at TEXT NOT NULL DEFAULT (datetime('now')),
+  ot TEXT NOT NULL DEFAULT '',
+  comment TEXT NOT NULL DEFAULT '',
+  voided_by INTEGER REFERENCES users(id), voided_at TEXT,
+  check_by INTEGER REFERENCES users(id), check_at TEXT, check_ok INTEGER, check_comment TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS task_done_day ON task_done(day);
+CREATE TABLE IF NOT EXISTS day_infos (
+  id INTEGER PRIMARY KEY,
+  uuid TEXT NOT NULL UNIQUE,
+  day TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  at TEXT NOT NULL,
+  text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS week_visas (
+  week TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  at TEXT NOT NULL,
+  PRIMARY KEY (week, kind)
+);
+`);
 
 export function audit(userId, action, detail = '') {
   db.prepare('INSERT INTO audit (user_id, action, detail, at) VALUES (?,?,?,?)').run(userId ?? null, action, typeof detail === 'string' ? detail : JSON.stringify(detail), new Date().toISOString());

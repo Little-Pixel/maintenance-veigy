@@ -177,3 +177,39 @@ textarea { resize: vertical; margin-top: .5rem; }
   padding: .7rem 1.1rem; border-radius: 10px; font-weight: 600; transition: .25s; max-width: 92vw; text-align: center; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); } .toast.ok { background: var(--good); } .toast.err { background: var(--bad); }
 .update-banner { position: fixed; top: calc(60px + var(--safe-t)); left: 50%; transform: translateX(-50%); z-index: 40; border: 0; border-radius: 99px; padding: .6rem 1.1rem; background: var(--accent); font: inherit; font-weight: 700; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+
+/* ------------------------------------------------ semainier */
+:root { --c-securite: #c0392b; --c-piscine: #1f78b4; --c-legionelle: #e67e22; --c-batiment: #7f6a55; --c-activites: #8e44ad; --c-exterieur: #2e8b57; --c-ot: #138d90; }
+.cat-securite { --cat: var(--c-securite); } .cat-piscine { --cat: var(--c-piscine); } .cat-legionelle { --cat: var(--c-legionelle); } .cat-batiment { --cat: var(--c-batiment); }
+.cat-activites { --cat: var(--c-activites); } .cat-exterieur { --cat: var(--c-exterieur); } .cat-ot { --cat: var(--c-ot); }
+.legend { display: flex; flex-wrap: wrap; gap: .3rem .8rem; margin: .6rem 0; font-size: .8rem; color: var(--muted); }
+.legend span::before { content: ''; display: inline-block; width: .7rem; height: .7rem; border-radius: 3px; background: var(--cat); margin-right: .3rem; vertical-align: -1px; }
+.wtask { display: flex; align-items: center; gap: .75rem; width: 100%; text-align: left; background: #fff; border: 0; border-radius: var(--r); padding: .7rem .9rem; margin: .4rem 0;
+  font: inherit; color: inherit; cursor: pointer; border-left: 6px solid var(--cat, var(--line)); box-shadow: 0 1px 2px rgba(0,0,0,.05); min-height: 56px; }
+.wtask.done { background: var(--good-bg); } .wtask.late { background: var(--bad-bg); }
+.wtask small { display: block; color: var(--muted); }
+.tick { font-size: 1.7rem; line-height: 1; color: var(--muted); }
+.note-chip { display: inline-block; margin-left: .4rem; font-size: .75rem; font-weight: 700; background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: .05rem .4rem; }
+.sec-hint { text-transform: none; letter-spacing: 0; font-weight: 400; } .sec-count { float: right; text-transform: none; }
+.grid-scroll { overflow-x: auto; }
+.wgrid { min-width: 860px; font-size: .82rem; } .wgrid th, .wgrid td { padding: .35rem .4rem; text-align: center; border: 1px solid var(--line); }
+.wgrid td.tname { text-align: left; border-left: 5px solid var(--cat); font-weight: 600; min-width: 13rem; }
+.wgrid td.off { background: repeating-linear-gradient(45deg, #eef1f2, #eef1f2 5px, #e4e8ea 5px, #e4e8ea 10px); }
+.wgrid td.done { background: var(--good-bg); color: var(--good); font-weight: 600; } .wgrid td.late { background: var(--bad-bg); color: var(--bad); font-weight: 700; }
+.wgrid td.due { background: var(--warn-bg); } .wgrid .today { box-shadow: inset 0 0 0 2px var(--brand-2); }
+.wgrid .sec-row td { background: var(--brand); color: #fff; text-align: left; font-weight: 700; }
+.wgrid .note-chip { display: block; margin: 0 auto 2px; width: fit-content; }
+.visa { padding: .4rem 0; }
+.days-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: .3rem; margin-top: .3rem; } .days-grid label { margin: 0; font-weight: 400; font-size: .8rem; }
+.days-grid input[type=text], .days-grid input:not([type]) { padding: .35rem; font-size: .85rem; }
+.table td.tname { border-left: 5px solid var(--cat); }
+/* traitement NOK */
+.treatment { margin-top: .5rem; } .segs.wrap { flex-wrap: wrap; } .seg.tr { flex: 1 1 12rem; text-transform: none; }
+.seg.tr.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.seg.prio-H.on { background: var(--bad); border-color: var(--bad); color: #fff; } .seg.prio-M.on { background: var(--accent); border-color: var(--accent); color: #3b2500; } .seg.prio-B.on { background: #6b7b82; border-color: #6b7b82; color: #fff; }
+.ot-box { display: grid; gap: .4rem; margin-top: .4rem; } .ot-box .btn { justify-self: start; }
+.prio.basse { background: #6b7b82; color: #fff; }
+/* navigation : pilotage / admin dans « Compte » sur téléphone */
+@media (max-width: 899px) { .nav a.desk { display: none; } }
+@media (min-width: 900px) { .mobile-only { display: none; } }
+.prio.haute, .prio.urgente { background: var(--bad); color: #fff; } .prio.normale { background: var(--accent); color: #3b2500; }
