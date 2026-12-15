@@ -12,6 +12,7 @@ import { dayKey, periodKey, weekKey, mondayOf, addDays, parseDay, monthKey, SLOT
 import { exportXlsx } from './export.js';
 import { applyEcsPreset, applySemainierPreset, applyExpansiveDefaults } from './presets.js';
 import * as EX from './expansive.js';
+import * as LB from './logbook.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8090);
@@ -37,7 +38,7 @@ applyExpansiveDefaults();
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'warn' }, bodyLimit: 2 * 1024 * 1024, trustProxy: true });
 await app.register(fastifyCookie);
-await app.register(fastifyMultipart, { limits: { fileSize: 8 * 1024 * 1024, files: 1 } });
+await app.register(fastifyMultipart, { limits: { fileSize: 12 * 1024 * 1024, files: 1 } });
 await app.register(fastifyStatic, { root: path.join(ROOT, 'public'), index: 'index.html', setHeaders(res, p) {
   if (/sw\.js$|index\.html$|manifest/.test(p)) res.setHeader('Cache-Control', 'no-cache');
 } });
@@ -552,6 +553,26 @@ app.get('/api/export', { preHandler: manager }, async (req, reply) => {
   reply.header('Content-Disposition', `attachment; filename="registre-maintenance_${from}_${to}.xlsx"`)
     .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   return buf;
+});
+
+// ------------------------------------------------------------------ carnet ECS (modèle du club rempli)
+app.get('/api/export/logbook', { preHandler: manager }, async (req, reply) => {
+  const month = /^\d{4}-\d{2}$/.test(String(req.query.month)) ? String(req.query.month) : monthKey();
+  try {
+    const { buf, name } = await LB.buildLogbook(month, req.query.scope === 'year' ? 'year' : 'month');
+    audit(req.user.id, 'export carnet ECS', { month, scope: req.query.scope || 'month' });
+    reply.header('Content-Disposition', `attachment; filename="${name}"`).type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    return buf;
+  } catch (e) { fail(400, e.message); }
+});
+app.get('/api/logbook/templates', { preHandler: manager }, async () => ({ years: LB.templates() }));
+app.post('/api/admin/logbook-template', { preHandler: admin }, async (req) => {
+  const part = await req.file();
+  if (!part) fail(400, 'Aucun fichier');
+  const buf = await part.toBuffer();
+  if (buf[0] !== 0x50 || buf[1] !== 0x4b) fail(400, 'Fichier .xlsx attendu.');
+  try { const year = await LB.saveTemplate(buf); audit(req.user.id, 'modèle carnet ECS déposé', { year }); return { ok: true, year }; }
+  catch (e) { fail(400, e.message); }
 });
 
 // ------------------------------------------------------------------ administration

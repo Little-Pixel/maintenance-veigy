@@ -88,7 +88,7 @@ async function route() {
     else if (a === 'rondes') view = b ? await T.viewRun(b, params) : T.viewChecklists();
     else if (a === 'semainier') view = b === 'semaine' ? await S.viewWeekGrid(params) : await S.viewDay(params);
     else if (a === 'anomalies') view = await O.viewOT(params);
-    else if (a === 'pilotage' && isManager()) view = b === 'validation' ? await P.viewValidation(params) : b === 'ronde' ? await P.viewRunDetail(seg[2]) : b === 'export' ? P.viewExport() : await P.viewDashboard();
+    else if (a === 'pilotage' && isManager()) view = b === 'validation' ? await P.viewValidation(params) : b === 'ronde' ? await P.viewRunDetail(seg[2]) : b === 'export' ? await P.viewExport() : await P.viewDashboard();
     else if (a === 'admin' && isAdmin()) view = await P.viewAdmin(params);
     else if (a === 'compte') view = P.viewAccount();
     else view = h('div', { class: 'view' }, h('p', {}, 'Page introuvable. '), h('a', { href: '#/' }, 'Accueil'));

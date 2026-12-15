@@ -95,15 +95,35 @@ export async function viewRunDetail(id) {
 }
 
 // ------------------------------------------------------------------ export
-export function viewExport() {
+export async function viewExport() {
+  let years = [];
+  try { years = (await api('/api/logbook/templates')).years; } catch { /* hors ligne */ }
+  const now = new Date();
+  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const monthIn = h('input', { type: 'month', value: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}` });
+  const logbook = h('div', { class: 'card form' }, h('h3', {}, 'Carnet ECS du club (à imprimer)'),
+    years.length ? [
+      h('p', { class: 'muted small' }, `Ton modèle « LOGBOOK A3 » rempli avec les relevés : températures P1–P13 par créneau, initiales, purges, pression, compteur, observations (hors limites en rouge). Modèle(s) disponible(s) : ${years.join(', ')}.`),
+      h('div', { class: 'row-btns' },
+        h('button', { class: 'btn ghost small', onclick: () => { monthIn.value = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`; } }, 'Mois dernier'),
+        h('button', { class: 'btn ghost small', onclick: () => { monthIn.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`; } }, 'Ce mois')),
+      h('label', {}, 'Mois', monthIn),
+      h('div', { class: 'row-btns' },
+        h('button', { class: 'btn', onclick: () => { location.href = `/api/export/logbook?month=${monthIn.value}`; } }, '⬇ Carnet du mois (3 pages A3)'),
+        h('button', { class: 'btn ghost', onclick: () => { location.href = `/api/export/logbook?month=${monthIn.value}&scope=year`; } }, "⬇ Carnet de l'année"))]
+      : h('p', { class: 'muted' }, isAdmin() ? 'Dépose d\'abord ton modèle Excel du carnet dans Admin › Réglages.' : 'Le modèle du carnet n\'a pas encore été déposé par un administrateur.'));
+  return renderExport(logbook);
+}
+function renderExport(logbook) {
   const from = h('input', { type: 'date', value: dayKey(new Date(new Date().getFullYear(), new Date().getMonth(), 1)) });
   const to = h('input', { type: 'date', value: dayKey() });
   const preset = (a, b) => { from.value = dayKey(a); to.value = dayKey(b); };
   const n = new Date();
   return h('div', { class: 'view narrow' },
     h('a', { class: 'back', href: '#/pilotage' }, '‹ Pilotage'),
-    h('h2', {}, 'Export Excel'),
-    h('div', { class: 'card form' },
+    h('h2', {}, 'Exports'),
+    logbook,
+    h('div', { class: 'card form' }, h('h3', {}, 'Registre complet (analyse)'),
       h('div', { class: 'row-btns' },
         h('button', { class: 'btn ghost small', onclick: () => preset(new Date(n.getFullYear(), n.getMonth(), 1), n) }, 'Ce mois'),
         h('button', { class: 'btn ghost small', onclick: () => preset(new Date(n.getFullYear(), n.getMonth() - 1, 1), new Date(n.getFullYear(), n.getMonth(), 0)) }, 'Mois dernier'),
@@ -332,14 +352,24 @@ async function adminSettings() {
   const { settings } = await api('/api/admin/config');
   const form = h('input', { type: 'url', value: settings.expansive_form_url || '' }), login = h('input', { type: 'url', value: settings.expansive_login_url || '' });
   const email = h('input', { type: 'email', value: settings.expansive_email || '' });
-  return h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Expansive (OT)'),
+  let years = [];
+  try { years = (await api('/api/logbook/templates')).years; } catch { /* */ }
+  const file = h('input', { type: 'file', accept: '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const tpl = h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Modèle du carnet ECS'),
+    h('p', { class: 'muted small' }, `Le fichier « LOGBOOK A3 » vierge de l'année (feuilles Jan-MORNING … Dec-EVENING). Il reste sur le serveur. Déjà déposé : ${years.length ? years.join(', ') : 'aucun'}.`),
+    file, h('button', { class: 'btn', onclick: async () => {
+      if (!file.files[0]) return toast('Choisis le fichier', 'err');
+      const fd = new FormData(); fd.append('file', file.files[0]);
+      try { const r = await api('/api/admin/logbook-template', { method: 'POST', form: fd }); toast(`Modèle ${r.year} enregistré`, 'ok'); emit('route'); } catch (e) { toast(e.message, 'err'); }
+    } }, 'Déposer le modèle'));
+  return h('div', {}, tpl, h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Expansive (OT)'),
     h('label', {}, 'Lien du formulaire de création d\'OT (sans connexion)', form),
     h('label', {}, 'Lien de connexion pour le suivi', login),
     h('label', {}, "E-mail du demandeur pour les OT envoyés depuis l'appli (reçoit les n° d'OT)", email),
     h('p', { class: 'muted small' }, "Ces liens apparaissent dans le registre des anomalies et au moment de traiter un NOK."),
     h('button', { class: 'btn', onclick: async () => {
       try { await api('/api/admin/settings', { method: 'POST', body: { expansive_form_url: form.value.trim(), expansive_login_url: login.value.trim(), expansive_email: email.value.trim() } }); toast('Réglages enregistrés', 'ok'); emit('config'); } catch (e) { toast(e.message, 'err'); }
-    } }, 'Enregistrer'));
+    } }, 'Enregistrer')));
 }
 async function adminAudit() {
   const rows = await api('/api/admin/audit');
