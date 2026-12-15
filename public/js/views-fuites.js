@@ -1,5 +1,5 @@
 // Registre des fuites sur les plans du club : signaler, intervenir, repérer les fuites « à risque ».
-import { h, toast, modal, api, state, enqueue, emit, fmtDateTime, isAdmin } from './core.js';
+import { h, toast, modal, api, state, enqueue, emit, sync, fmtDateTime, isAdmin } from './core.js';
 import { kv, uuid } from './store.js';
 import { photoField, photoImg } from './views-terrain.js';
 import { sendToExpansive, expansiveAvailable } from './expansive.js';
@@ -79,16 +79,45 @@ async function leakPanel(l) {
       h('b', {}, `${fmtDateTime(i.at)} · ${i.initials}`), i.important ? h('span', { class: 'prio haute' }, 'importante') : null, i.tray_emptied ? h('span', { class: 'badge due' }, '🪣 bac vidé') : null, i.resolved ? h('span', { class: 'badge done' }, 'réparée') : null,
       i.action ? h('div', { class: 'small pre' }, i.action) : null, photoImg(i.photo)))) : null),
   [isAdmin() && l.id ? { label: 'Supprimer du plan', class: 'ghost danger', value: 'del' } : null,
+    isAdmin() && l.id ? { label: '✏️ Modifier', class: 'ghost', value: 'edit' } : null,
+    isAdmin() && l.id ? { label: '📍 Replacer', class: 'ghost', value: 'move' } : null,
     expansiveAvailable() && l.id ? { label: 'OT Expansive', class: 'ghost', value: 'ot' } : null,
     { label: '🪣 Bac vidé', class: 'ghost', value: 'tray' },
     { label: '💧 Intervenir', value: 'int' }].filter(Boolean));
   if (res === 'int') return intervene(l);
   if (res === 'tray') return intervene(l, { tray: true });
+  if (res === 'edit') return editLeak(l, d);
+  if (res === 'move') { sessionStorage.setItem('leak-move', String(l.id)); return go(`#/fuites?v=${l.level}&move=${l.id}`); }
   if (res === 'ot') return sendToExpansive({ id: null, title: `Fuite : ${l.title}`, description: `${l.description}\nFuite ${l.risk ? 'À RISQUE — ' : ''}${l.n} intervention(s) dont ${l.imp} importante(s).`, zone: `${LEVELS[l.level]} ${l.zone}`, priority: l.risk ? 'haute' : 'normale', created_name: state.me.name, created_at: new Date().toISOString() }, { direct: true, photoField });
   if (res === 'del') {
     if (!(await modal('Supprimer la fuite', h('p', {}, `Retirer « ${l.title} » du plan ? Son historique reste dans l'export Excel.`), [{ label: 'Annuler', class: 'ghost', value: false }, { label: 'Supprimer', class: 'danger', value: true }]))) return;
     try { await api(`/api/leaks/${l.id}/delete`, { method: 'POST', body: {} }); toast('Fuite retirée du plan', 'ok'); emit('route'); } catch (e) { toast(e.message, 'err'); }
   }
+}
+
+async function editLeak(l, d) {
+  let photo, photoTouched = false;
+  const title = h('input', { type: 'text', value: l.title, maxlength: 150 });
+  const zone = h('input', { type: 'text', value: l.zone || '' });
+  const desc = h('textarea', { rows: 3, value: l.description || '' });
+  const imp = h('input', { type: 'checkbox', checked: !!l.important });
+  const level = h('select', {}, Object.entries(LEVELS).map(([k, v]) => h('option', { value: k, selected: l.level === k }, v)));
+  const removePhoto = h('input', { type: 'checkbox' });
+  const ok = await modal(`Modifier la fuite n°${l.id}`, h('div', { class: 'form' },
+    h('label', {}, 'Intitulé', title), h('label', {}, 'Zone', zone), h('label', {}, 'Description', desc),
+    h('label', { class: 'check' }, imp, ' Fuite importante'),
+    h('label', {}, 'Niveau (pour le déplacer d\'un plan à l\'autre, puis « Replacer »)', level),
+    d.photo ? h('div', {}, h('small', { class: 'muted' }, 'Photo actuelle :'), photoImg(d.photo), h('label', { class: 'check' }, removePhoto, ' Retirer la photo')) : null,
+    photoField((id) => { photo = id; photoTouched = true; }, d.photo ? 'Remplacer la photo' : 'Ajouter une photo')),
+  [{ label: 'Annuler', class: 'ghost', value: false }, { label: 'Enregistrer', onclick: () => { if (!title.value.trim()) { toast('Intitulé obligatoire.', 'err'); return false; } return true; } }]);
+  if (!ok) return;
+  try {
+    if (photoTouched && photo) await sync(); // envoie d'abord la nouvelle photo au serveur
+    await api(`/api/leaks/${l.id}/edit`, { method: 'POST', body: { title: title.value.trim(), zone: zone.value.trim(), description: desc.value.trim(), important: imp.checked,
+      photo: removePhoto.checked && !photo ? null : photo || undefined } });
+    if (level.value !== l.level) { sessionStorage.setItem('leak-move', String(l.id)); toast('Modifié — touche maintenant son emplacement sur le plan ' + LEVELS[level.value], 'ok'); return go(`#/fuites?v=${level.value}&move=${l.id}`); }
+    toast('Fuite modifiée', 'ok'); emit('route');
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 function legend(d) {
@@ -117,15 +146,21 @@ export async function viewFuites(params) {
       : h('p', { class: 'empty' }, 'Vue 3D non déposée.');
   } else if (tab === 'rdc' || tab === 'etage') {
     let creating = false;
+    const moveId = Number(params.get('move')) || null;
+    const moving = moveId ? d.leaks.find((x) => x.id === moveId) : null;
     const zoomKey = `plan-zoom-${tab}`;
-    const plan = h('div', { class: 'plan', style: { width: `${(Number(sessionStorage.getItem(zoomKey)) || 1) * 100}%` } },
+    const plan = h('div', { class: `plan ${moving ? 'creating' : ''}`, style: { width: `${(Number(sessionStorage.getItem(zoomKey)) || 1) * 100}%` } },
       h('img', { src: `/api/plans/${tab}`, alt: `Plan ${LEVELS[tab]}`, draggable: false }),
       visible.filter((l) => l.level === tab).map((l) => marker(l, l.x, l.y)));
     const hint = h('div', { class: 'create-hint hidden' }, '👆 Touche l\'emplacement de la fuite sur le plan', h('button', { class: 'link', onclick: (e) => { e.stopPropagation(); creating = false; hint.classList.add('hidden'); plan.classList.remove('creating'); } }, 'annuler'));
-    plan.addEventListener('click', (e) => {
-      if (!creating) return;
+    plan.addEventListener('click', async (e) => {
       const r = plan.getBoundingClientRect();
       const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+      if (moving) {
+        try { await api(`/api/leaks/${moving.id}/move`, { method: 'POST', body: { x, y, level: tab } }); toast('Fuite replacée', 'ok'); go(`#/fuites?v=${tab}`); } catch (err) { toast(err.message, 'err'); }
+        return;
+      }
+      if (!creating) return;
       creating = false; hint.classList.add('hidden'); plan.classList.remove('creating');
       createAt(tab, x, y);
     });
@@ -134,6 +169,7 @@ export async function viewFuites(params) {
       h('div', { class: 'row-btns' },
         h('button', { class: 'btn', onclick: () => { creating = true; hint.classList.remove('hidden'); plan.classList.add('creating'); } }, '＋ Signaler une fuite'),
         h('button', { class: 'btn small ghost', onclick: () => zoom(1.5), 'aria-label': 'Zoom avant' }, '＋'), h('button', { class: 'btn small ghost', onclick: () => zoom(1 / 1.5), 'aria-label': 'Zoom arrière' }, '－')),
+      moving ? h('div', { class: 'create-hint' }, `📍 Touche le nouvel emplacement de « ${moving.title} »`, h('a', { class: 'link', href: `#/fuites?v=${tab}` }, 'annuler')) : null,
       hint, h('div', { class: 'plan-wrap' }, plan))
       : h('p', { class: 'empty' }, `Plan ${LEVELS[tab]} non déposé.`);
   } else {

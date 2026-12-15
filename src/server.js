@@ -478,7 +478,21 @@ app.post('/api/leaks/:id/delete', { preHandler: admin }, async (req) => {
 app.post('/api/leaks/:id/move', { preHandler: admin }, async (req) => {
   const x = num(req.body?.x), y = num(req.body?.y);
   if (x === null || y === null || x < 0 || x > 1 || y < 0 || y > 1) fail(400, 'Position invalide');
-  db.prepare('UPDATE leaks SET x = ?, y = ? WHERE id = ?').run(x, y, req.params.id);
+  const level = ['rdc', 'etage'].includes(req.body?.level) ? req.body.level : null;
+  const r = db.prepare('UPDATE leaks SET x = ?, y = ?, level = COALESCE(?, level) WHERE id = ? AND deleted_at IS NULL').run(x, y, level, req.params.id);
+  if (!r.changes) fail(404, 'Introuvable');
+  audit(req.user.id, 'fuite replacée', { id: req.params.id, level });
+  return { ok: true };
+});
+app.post('/api/leaks/:id/edit', { preHandler: admin }, async (req) => {
+  const l = db.prepare('SELECT * FROM leaks WHERE id = ? AND deleted_at IS NULL').get(req.params.id);
+  if (!l) fail(404, 'Introuvable');
+  const b = req.body || {};
+  const title = str(b.title, 150);
+  if (!title) fail(400, 'Intitulé obligatoire.');
+  const photo = b.photo === null ? null : b.photo ? photoRef(b.photo) || l.photo : l.photo;
+  db.prepare('UPDATE leaks SET title = ?, zone = ?, description = ?, important = ?, photo = ? WHERE id = ?').run(title, str(b.zone, 100), str(b.description, 1000), b.important ? 1 : 0, photo, l.id);
+  audit(req.user.id, 'fuite modifiée', { id: l.id, title });
   return { ok: true };
 });
 app.get('/api/plans/:name', { preHandler: tech }, async (req, reply) => {
