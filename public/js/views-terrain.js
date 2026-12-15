@@ -1,5 +1,6 @@
 import { h, $, toast, modal, api, state, enqueue, sync, emit, pointDone, pointStatus, checklistDone, todo, fmtTime, fmtDate, fmtDateTime, fmtDayLong, fmtNum, parseNum, limitsText, outOfRange, isManager, semainierSummary } from './core.js';
 import { kv, photos, uuid, shrinkImage } from './store.js';
+import { sendToExpansive, expansiveAvailable } from './expansive.js';
 import { FREQ_LABEL, DAYS, dueDay, dayKey, mondayOf, addDays, parseDay, periodKey, taskState, SLOTS, pointSlots, slotAt } from './period.js';
 
 const STATE_LABEL = { done: 'Fait', late: 'En retard', due: "Aujourd'hui", upcoming: 'À venir' };
@@ -49,8 +50,8 @@ export function treatmentField(a, onChange = () => {}) {
   const otBox = h('div', { class: 'ot-box' });
   const form = state.settings?.expansive_form_url;
   const renderOt = () => otBox.replaceChildren(...(a.treatment === 'ot' ? [
-    form ? h('a', { class: 'btn small ghost', href: form, target: '_blank', rel: 'noopener' }, "Créer l'OT sur Expansive ↗") : null, otIn,
-    h('small', { class: 'muted' }, "Le n° peut être ajouté plus tard depuis le registre des anomalies.")] : []));
+    otIn,
+    h('small', { class: 'muted' }, form ? "Pas encore d'OT ? Laisse vide : tu pourras l'envoyer à Expansive en 1 clic depuis le registre des anomalies." : "Le n° peut être ajouté plus tard depuis le registre des anomalies.")] : []));
   const tBtns = [['fix', '✔ Corrigé sur place (See it, Fix it)'], ['ot', '🔧 OT Expansive']].map(([k, l]) => h('button', { type: 'button', class: `seg tr ${a.treatment === k ? 'on' : ''}`, 'data-k': k, onclick: () => {
     a.treatment = k; tBtns.forEach((b) => b.classList.toggle('on', b.dataset.k === k)); renderOt(); onChange();
   } }, l));
@@ -350,7 +351,7 @@ const PRIO_LABEL = { haute: 'H', normale: 'M', basse: 'B', urgente: 'H' };
 const prioBadge = (p) => h('span', { class: `prio ${p}` }, PRIO_LABEL[p] || p);
 function treatmentBadge(a) {
   if (a.treatment === 'fix') return h('span', { class: 'badge done' }, 'Corrigé (See it, Fix it)');
-  if (a.treatment === 'ot') return h('span', { class: `badge ${a.status === 'clôturée' ? 'done' : 'due'}` }, a.ot_number ? `OT n° ${a.ot_number}` : 'OT — n° à saisir');
+  if (a.treatment === 'ot') return h('span', { class: `badge ${a.status === 'clôturée' ? 'done' : 'due'}` }, a.ot_number ? `OT n° ${a.ot_number}` : a.expansive_sent_at ? 'OT envoyé — n° à reporter' : 'OT à envoyer');
   return h('span', { class: `badge ${a.status === 'clôturée' ? 'done' : 'late'}` }, a.status === 'clôturée' ? 'Clôturée' : 'À traiter');
 }
 function expansiveLinks() {
@@ -411,7 +412,9 @@ export async function viewAnomaly(id) {
     try { await api(path, { method: 'POST', body }); toast(msg, 'ok'); emit('route'); } catch (e) { toast(e.message, 'err'); }
   };
   const tr = { treatment: a.treatment || '', ot_number: a.ot_number || '', priority: { haute: 'H', urgente: 'H', normale: 'M', basse: 'B' }[a.priority] };
-  const needsTreatment = !closed && (!a.treatment || (a.treatment === 'ot' && !a.ot_number));
+  const canSend = !closed && a.treatment !== 'fix' && !a.ot_number && !a.expansive_sent_at && expansiveAvailable();
+  const needsTreatment = !closed && !a.expansive_sent_at && (!a.treatment || (a.treatment === 'ot' && !a.ot_number));
+  const otNum = h('input', { type: 'text', inputmode: 'numeric', placeholder: "N° reçu par e-mail" });
   return h('div', { class: 'view narrow' },
     h('a', { class: 'back', href: '#/anomalies' }, '‹ Registre'),
     h('div', { class: 'card' },
@@ -423,7 +426,13 @@ export async function viewAnomaly(id) {
       closed ? h('div', { class: 'notice good' }, h('b', {}, `Clôturée par ${a.closed_name} le ${fmtDateTime(a.closed_at)}`), h('p', { class: 'pre' }, a.closure_note), photoImg(a.closure_photo)) : null,
       a.mod_visa_at ? h('p', { class: 'good-txt' }, `✓ Visa MOD : ${a.visa_name} le ${fmtDateTime(a.mod_visa_at)}`)
         : isManager() ? h('button', { class: 'btn small ghost', onclick: () => post(`/api/anomalies/${a.id}/visa`, {}, 'Visa MOD enregistré') }, 'Viser (MOD)') : null),
-    needsTreatment ? h('section', { class: 'card form' }, h('h3', {}, 'Traitement'), treatmentField(tr),
+    canSend ? h('section', { class: 'card' }, h('h3', {}, 'Expansive'),
+      h('p', { class: 'muted small' }, "Crée l'OT directement chez Expansive, avec la photo, sans ressaisir le formulaire."),
+      h('button', { class: 'btn', onclick: () => sendToExpansive(a) }, "🔧 Envoyer l'OT à Expansive")) : null,
+    a.expansive_sent_at && !a.ot_number && !closed ? h('section', { class: 'card form' }, h('h3', {}, "N° d'OT Expansive"),
+      h('p', { class: 'muted small' }, `OT envoyé le ${fmtDateTime(a.expansive_sent_at)}. Reporte le n° reçu par e-mail.`), otNum,
+      h('button', { class: 'btn', onclick: () => otNum.value.trim() ? post(`/api/anomalies/${a.id}/ot-number`, { ot_number: otNum.value.trim() }, 'N° enregistré') : toast('Saisis le n°', 'err') }, 'Enregistrer le n°')) : null,
+    needsTreatment ? h('section', { class: 'card form' }, h('h3', {}, canSend ? 'Ou : traitement manuel' : 'Traitement'), treatmentField(tr),
       h('button', { class: 'btn', onclick: () => {
         if (!tr.treatment) return toast('Choisis le traitement.', 'err');
         if (tr.treatment === 'ot' && !tr.ot_number) return toast("Saisis le n° d'OT Expansive.", 'err');

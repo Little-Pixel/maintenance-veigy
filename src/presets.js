@@ -96,5 +96,8 @@ export function applySemainierPreset() {
     M.run('expansive_form_url', 'https://davidlloyd.expansivefm.net/external/work-order-form/all-clubs/41542/');
     M.run('expansive_login_url', 'https://davidlloyd.expansivefm.net/login');
   })();
+}
+export function applyExpansiveDefaults() {
+  db.prepare("INSERT OR IGNORE INTO meta (k, v) VALUES ('expansive_email', 'Maintenance.Veigy@davidlloyd.fr')").run();
   audit(null, 'paramétrage semainier v4', 'tâches + tournée H&S');
 }

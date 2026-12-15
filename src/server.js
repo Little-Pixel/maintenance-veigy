@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { db, audit, seedIfEmpty, PHOTO_DIR, DATA_DIR } from './db.js';
 import { dayKey, periodKey, weekKey, mondayOf, addDays, parseDay, monthKey, SLOTS, pointSlots, slotAt } from '../public/js/period.js';
 import { exportXlsx } from './export.js';
-import { applyEcsPreset, applySemainierPreset } from './presets.js';
+import { applyEcsPreset, applySemainierPreset, applyExpansiveDefaults } from './presets.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8090);
@@ -32,6 +32,7 @@ const SW = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8').replace('
 seedIfEmpty();
 applyEcsPreset();
 applySemainierPreset();
+applyExpansiveDefaults();
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'warn' }, bodyLimit: 2 * 1024 * 1024, trustProxy: true });
 await app.register(fastifyCookie);
@@ -146,7 +147,7 @@ function config() {
 }
 function settings() {
   const m = Object.fromEntries(db.prepare("SELECT k, v FROM meta WHERE k LIKE 'expansive_%'").all().map((r) => [r.k, r.v]));
-  return { expansive_form_url: m.expansive_form_url || '', expansive_login_url: m.expansive_login_url || '' };
+  return { expansive_form_url: m.expansive_form_url || '', expansive_login_url: m.expansive_login_url || '', expansive_email: m.expansive_email || '' };
 }
 // Anomalie : traitement « See it, Fix it » (corrigé sur place) ou OT Expansive n°, priorité H / M / B.
 const PRIO_HMB = { H: 'haute', M: 'normale', B: 'basse' };
@@ -328,6 +329,24 @@ app.post('/api/anomalies/:id/treatment', { preHandler: tech }, async (req) => {
   db.prepare('UPDATE anomalies SET priority = ? WHERE id = ?').run(tr.priority, a.id);
   applyTreatment(a.uuid, tr, req.user.id, iso());
   db.prepare('INSERT INTO anomaly_notes (anomaly_id, user_id, text, status, at) VALUES (?,?,?,?,?)').run(a.id, req.user.id, tr.treatment === 'fix' ? 'See it, Fix it : corrigé sur place' : `OT Expansive n° ${tr.ot_number}`, null, iso());
+  return { ok: true };
+});
+// L'OT est créé par le navigateur directement chez Expansive ; on note ici l'envoi (Expansive ne renvoie pas le n°).
+app.post('/api/anomalies/:id/expansive', { preHandler: tech }, async (req) => {
+  const a = db.prepare('SELECT * FROM anomalies WHERE id = ?').get(req.params.id);
+  if (!a) fail(404, 'Introuvable');
+  const detail = str(req.body?.detail, 400);
+  db.prepare("UPDATE anomalies SET expansive_sent_at = ?, expansive_sent_by = ?, treatment = 'ot', status = CASE WHEN status = 'ouverte' THEN 'en cours' ELSE status END WHERE id = ?").run(iso(), req.user.id, a.id);
+  db.prepare('INSERT INTO anomaly_notes (anomaly_id, user_id, text, status, at) VALUES (?,?,?,?,?)').run(a.id, req.user.id, `OT envoyé à Expansive depuis l'appli${detail ? ' — ' + detail : ''}. N° à reporter dès réception de l'e-mail de confirmation.`, null, iso());
+  audit(req.user.id, 'OT Expansive envoyé', { id: a.id });
+  return { ok: true };
+});
+app.post('/api/anomalies/:id/ot-number', { preHandler: tech }, async (req) => {
+  const n = str(req.body?.ot_number, 30);
+  if (!n) fail(400, "Indique le n° d'OT.");
+  const r = db.prepare("UPDATE anomalies SET ot_number = ?, treatment = 'ot' WHERE id = ?").run(n, req.params.id);
+  if (!r.changes) fail(404, 'Introuvable');
+  db.prepare('INSERT INTO anomaly_notes (anomaly_id, user_id, text, status, at) VALUES (?,?,?,?,?)').run(req.params.id, req.user.id, `N° d'OT Expansive : ${n}`, null, iso());
   return { ok: true };
 });
 app.post('/api/anomalies/:id/visa', { preHandler: manager }, async (req) => {
@@ -556,9 +575,10 @@ app.post('/api/admin/week-tasks', { preHandler: admin }, async (req) => {
   return { ok: true };
 });
 app.post('/api/admin/settings', { preHandler: admin }, async (req) => {
-  for (const k of ['expansive_form_url', 'expansive_login_url']) {
+  for (const k of ['expansive_form_url', 'expansive_login_url', 'expansive_email']) {
     const v = str(req.body?.[k], 300);
-    if (v && !/^https:\/\//.test(v)) fail(400, 'Adresse https:// attendue.');
+    if (k === 'expansive_email') { if (v && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) fail(400, 'Adresse e-mail invalide.'); }
+    else if (v && !/^https:\/\//.test(v)) fail(400, 'Adresse https:// attendue.');
     db.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').run(k, v);
   }
   return { ok: true };

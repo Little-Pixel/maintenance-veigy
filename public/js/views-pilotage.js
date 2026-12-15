@@ -327,12 +327,14 @@ async function adminWeekTasks() {
 async function adminSettings() {
   const { settings } = await api('/api/admin/config');
   const form = h('input', { type: 'url', value: settings.expansive_form_url || '' }), login = h('input', { type: 'url', value: settings.expansive_login_url || '' });
+  const email = h('input', { type: 'email', value: settings.expansive_email || '' });
   return h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Expansive (OT)'),
     h('label', {}, 'Lien du formulaire de création d\'OT (sans connexion)', form),
     h('label', {}, 'Lien de connexion pour le suivi', login),
+    h('label', {}, "E-mail du demandeur pour les OT envoyés depuis l'appli (reçoit les n° d'OT)", email),
     h('p', { class: 'muted small' }, "Ces liens apparaissent dans le registre des anomalies et au moment de traiter un NOK."),
     h('button', { class: 'btn', onclick: async () => {
-      try { await api('/api/admin/settings', { method: 'POST', body: { expansive_form_url: form.value.trim(), expansive_login_url: login.value.trim() } }); toast('Réglages enregistrés', 'ok'); emit('config'); } catch (e) { toast(e.message, 'err'); }
+      try { await api('/api/admin/settings', { method: 'POST', body: { expansive_form_url: form.value.trim(), expansive_login_url: login.value.trim(), expansive_email: email.value.trim() } }); toast('Réglages enregistrés', 'ok'); emit('config'); } catch (e) { toast(e.message, 'err'); }
     } }, 'Enregistrer'));
 }
 async function adminAudit() {
