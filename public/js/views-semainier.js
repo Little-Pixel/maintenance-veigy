@@ -1,6 +1,6 @@
 // Semainier maintenance : routine du jour (cases + initiales + heure), infos du jour, contre-visite, vue semaine, visas.
 import { h, toast, modal, api, state, enqueue, emit, refreshStatus, fmtTime, fmtDate, fmtDateTime, isManager,
-  SECTIONS, CATEGORIES, weekday, taskNote, tasksForDay, taskDone, linkedState, eventsForDay, eventTime } from './core.js';
+  SECTIONS, CATEGORIES, weekday, taskNote, tasksForDay, taskDone, linkedState, eventsForDay, eventTime, autoLink } from './core.js';
 import { kv } from './store.js';
 import { uuid } from './store.js';
 import { DAYS, dayKey, parseDay, addDays, mondayOf, weekKey } from './period.js';
@@ -16,7 +16,7 @@ async function weekStatus(d) {
 
 function cellInfo(t, d, status, live) {
   const dk = dayKey(d), today = dayKey(), past = dk < today, isToday = dk === today;
-  if (t.link) {
+  if (autoLink(t)) {
     const l = linkedState(t, d, status, live);
     if (!l) return { st: 'na' };
     return { st: l.done ? 'done' : past ? 'late' : isToday ? 'due' : 'upcoming', linked: l, recs: [] };
@@ -26,6 +26,7 @@ function cellInfo(t, d, status, live) {
 }
 
 async function tick(t) {
+  if (t.link === 'leaks') { const { leakControl } = await import('./views-fuites.js'); return leakControl(t); }
   let ot = '', comment = '';
   if (t.needs_ot) {
     const inp = h('input', { type: 'text', placeholder: 'ex. 123456, 123789' });
@@ -94,7 +95,7 @@ export async function viewDay(params) {
   };
   const infos = (status?.infos || []).filter((i) => i.day === dk).concat(live ? state.queue.filter((q) => q.kind === 'info' && dayKey(new Date(q.at)) === dk).map((q) => ({ ...q, initials: state.me.initials, pending: true })) : []);
   const infoIn = h('textarea', { rows: 2, placeholder: 'Entreprise extérieure (nom, heure, zone), installation temporaire, zone condamnée, livraison, consigne du jour…' });
-  const doneRecs = tasks.filter((t) => !t.link).flatMap((t) => taskDone(t, dk, status, false).map((r) => ({ t, r })));
+  const doneRecs = tasks.filter((t) => !autoLink(t)).flatMap((t) => taskDone(t, dk, status, false).map((r) => ({ t, r })));
   const checked = doneRecs.filter((x) => x.r.check_at);
   const now = new Date();
   return h('div', { class: 'view' },
@@ -260,7 +261,7 @@ export async function viewCalendar(params) {
     h('div', { class: 'cal' },
       DAYS.map((d) => h('div', { class: 'cal-head' }, d.slice(0, 3))),
       days.map((d) => {
-        const dk = dayKey(d), evs = eventsForDay(dk, data.events), nTasks = tasksForDay(d).filter((t) => !t.link).length, done = data.tasksDone[dk] || 0;
+        const dk = dayKey(d), evs = eventsForDay(dk, data.events), nTasks = tasksForDay(d).filter((t) => !autoLink(t)).length, done = data.tasksDone[dk] || 0;
         return h('div', { class: `cal-day ${d.getMonth() !== mo - 1 ? 'other' : ''} ${dk === today ? 'today' : ''}`, onclick: () => go(`#/semainier?j=${dk}`) },
           h('div', { class: 'cal-num' }, d.getDate(),
             nTasks ? h('span', { class: `cal-tasks ${dk < today ? (done >= nTasks ? 'ok' : 'ko') : ''}`, title: 'Tâches du semainier' }, dk <= today ? `${Math.min(done, nTasks)}/${nTasks}` : `${nTasks} t.`) : null),

@@ -68,6 +68,8 @@ export async function viewHome() {
   const notes = await loadNotes();
   const toRead = unread(notes), pinnedN = notes.filter((n) => n.read_at && n.pinned_until && n.pinned_until >= dayKey(new Date()));
   const evToday = eventsForDay(dayKey(new Date()));
+  let staleLeaks = [], checkDays = 3;
+  try { const ld = await api('/api/leaks'); staleLeaks = ld.leaks.filter((l) => l.stale); checkDays = ld.rules.check_days; } catch { /* hors ligne */ }
   const now = new Date(), all = todo(now);
   // Les points à créneaux (matin / midi / soir) sont regroupés en une ligne « tournée » par créneau.
   const slotted = all.filter((i) => i.type === 'point' && i.slots?.length);
@@ -115,6 +117,9 @@ export async function viewHome() {
     h('div', { class: 'hello' }, h('h2', {}, `Bonjour ${state.me.name.split(' ')[0]}`), h('p', { class: 'muted cap' }, fmtDayLong(now))),
     toRead.length ? h('section', { class: 'card notes-home' }, h('h3', {}, `📣 Transmissions à lire (${toRead.length})`), toRead.slice(0, 5).map((n) => noteCard(n, { compact: true })),
       h('div', { class: 'row-btns' }, h('button', { class: 'btn small', onclick: async () => { await markRead(notes); emit('route'); } }, "✔ J'ai lu"), h('a', { class: 'btn small ghost', href: '#/notes' }, 'Toutes les transmissions'))) : null,
+    staleLeaks.length ? h('section', { class: 'card notes-home leak-remind' }, h('h3', {}, `💧 Fuites à risque non contrôlées depuis plus de ${checkDays} jours (${staleLeaks.length})`),
+      staleLeaks.map((l) => h('a', { class: 'line', href: `#/fuites?v=${l.level}` }, h('b', {}, l.title), ` · ${l.level === 'rdc' ? 'RDC' : 'Étage 1'}${l.zone ? ' · ' + l.zone : ''} · vu le ${fmtDateTime(l.last_check_at)}`)),
+      h('a', { class: 'btn small', href: '#/fuites' }, 'Ouvrir le registre des fuites')) : null,
     pinnedN.length ? h('section', {}, h('h3', {}, '📌 À retenir'), pinnedN.map((n) => noteCard(n, { compact: true }))) : null,
     evToday.length ? h('section', { class: 'card ev-card' }, h('h3', {}, "📅 Interventions aujourd'hui"), evToday.map((e) => h('a', { class: 'ev-chip', href: '#/semainier' }, h('b', {}, eventTime(e, dayKey(new Date()))), ' ', e.title, e.zone ? ` · ${e.zone}` : ''))) : null,
     h('div', { class: 'stats' },

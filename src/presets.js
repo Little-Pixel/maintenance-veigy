@@ -97,6 +97,11 @@ export function applySemainierPreset() {
     M.run('expansive_login_url', 'https://davidlloyd.expansivefm.net/login');
   })();
 }
+export function applyLeakLinkPreset() {
+  if (db.prepare("SELECT v FROM meta WHERE k = 'preset-leak-link'").get()) return;
+  db.prepare("INSERT INTO meta (k, v) VALUES ('preset-leak-link', ?)").run(new Date().toISOString());
+  db.prepare("UPDATE week_tasks SET link = 'leaks', help = 'Contrôle visuel des faux plafonds sur les fuites suivies (registre des fuites)' WHERE label LIKE 'Contrôle fuites%' AND link = ''").run();
+}
 export function applyExpansiveDefaults() {
   db.prepare("INSERT OR IGNORE INTO meta (k, v) VALUES ('expansive_email', 'Maintenance.Veigy@davidlloyd.fr')").run();
   audit(null, 'paramétrage semainier v4', 'tâches + tournée H&S');

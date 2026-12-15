@@ -117,7 +117,7 @@ export async function sync() {
       await photos.markUploaded(p.uuid);
     }
     const q = await outbox.all();
-    const body = { readings: q.filter((x) => x.kind === 'reading'), runs: q.filter((x) => x.kind === 'run'), anomalies: q.filter((x) => x.kind === 'anomaly'), tasks: q.filter((x) => x.kind === 'task'), infos: q.filter((x) => x.kind === 'info'), events: q.filter((x) => x.kind === 'event'), notes: q.filter((x) => x.kind === 'note'), leaks: q.filter((x) => x.kind === 'leak'), leak_ints: q.filter((x) => x.kind === 'leak_int') };
+    const body = { readings: q.filter((x) => x.kind === 'reading'), runs: q.filter((x) => x.kind === 'run'), anomalies: q.filter((x) => x.kind === 'anomaly'), tasks: q.filter((x) => x.kind === 'task'), infos: q.filter((x) => x.kind === 'info'), events: q.filter((x) => x.kind === 'event'), notes: q.filter((x) => x.kind === 'note'), leaks: q.filter((x) => x.kind === 'leak'), leak_ints: q.filter((x) => x.kind === 'leak_int'), leak_checks: q.filter((x) => x.kind === 'leak_check') };
     const r = await api('/api/sync', { method: 'POST', body });
     await outbox.remove(r.accepted);
     for (const rej of r.rejected) {
@@ -180,6 +180,8 @@ export function checklistDone(c, now = new Date()) {
 export const SECTIONS = { ouverture: { label: 'Ouverture', hint: 'à terminer avant 10h00', until: 10 }, midi: { label: 'Midi / début d\'après-midi', hint: '', until: 16 }, soir: { label: 'Soir', hint: '', until: 24 } };
 export const CATEGORIES = { securite: 'Sécurité', piscine: 'Piscine / eau', legionelle: 'Légionelle (ECS)', batiment: 'Bâtiment', activites: 'Activités', exterieur: 'Extérieur / déchets', ot: 'OT Expansive' };
 export const weekday = (d) => d.getDay() || 7;
+// Tâche reliée qui se coche toute seule (relevés, ronde) ; « leaks » se coche à la main avec contrôle visuel.
+export const autoLink = (t) => !!t.link && t.link !== 'leaks';
 export const taskNotes = (t) => { try { return JSON.parse(t.notes || '{}'); } catch { return {}; } };
 export const taskNote = (t, d) => { const n = taskNotes(t); return n[weekday(d)] ?? n['*'] ?? ''; };
 export const tasksForDay = (d, list = state.weekTasks) => list.filter((t) => t.days.includes(String(weekday(d))));
@@ -214,7 +216,7 @@ export function linkedState(t, d, status = state.status, withQueue = true) {
 export function semainierSummary(now = new Date()) {
   const dk = dayKey(now), out = [];
   for (const [sec, info] of Object.entries(SECTIONS)) {
-    const list = tasksForDay(now).filter((t) => t.section === sec && !t.link);
+    const list = tasksForDay(now).filter((t) => t.section === sec && !autoLink(t));
     if (!list.length) continue;
     const n = list.filter((t) => taskDone(t, dk).length).length;
     const startH = sec === 'ouverture' ? 0 : sec === 'midi' ? 11 : 16;

@@ -267,3 +267,6 @@ button.anom.prio-urgente { border-left-color: var(--bad); } button.anom.prio-hau
 .axo-label.et { left: 2%; top: 4%; } .axo-label.rdc { left: 2%; top: 92%; }
 button.leak-row.risk { border-left-color: var(--bad); } button.leak-row.ok { border-left-color: var(--good); } button.leak-row.active { border-left-color: #1f78b4; }
 .view-head label.check { display: flex; gap: .4rem; align-items: center; margin: 0; font-weight: 500; } .view-head label.check input { width: auto; }
+
+.big-check { font-size: 1.05rem; background: var(--warn-bg); padding: .6rem; border-radius: 10px; }
+.leak-remind { border-color: var(--bad); }

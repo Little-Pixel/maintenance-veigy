@@ -17,8 +17,9 @@ async function load() {
   for (const q of state.queue.filter((x) => x.kind === 'leak')) d.leaks.unshift({ ...q, id: null, pending: true, n: 0, imp: 0, n_recent: 0, imp_recent: 0, resolved: false, risk: false, initials: state.me.initials, created_name: state.me.name });
   for (const q of state.queue.filter((x) => x.kind === 'leak_int')) {
     const l = d.leaks.find((x) => (q.leak_uuid && x.uuid === q.leak_uuid) || (q.leak_id && x.id === q.leak_id));
-    if (l) { l.n++; l.n_recent++; if (q.important) { l.imp++; l.imp_recent++; } if (q.tray_emptied) l.tray_recent = (l.tray_recent || 0) + 1; l.resolved = !!q.resolved; l.last_at = q.at; l.last_initials = state.me.initials; l.risk = l.n_recent >= d.rules.count || l.imp_recent >= d.rules.important; }
+    if (l) { l.n++; l.n_recent++; l.last_check_at = q.at; if (q.important) { l.imp++; l.imp_recent++; } if (q.tray_emptied) l.tray_recent = (l.tray_recent || 0) + 1; l.resolved = !!q.resolved; l.last_at = q.at; l.last_initials = state.me.initials; l.risk = l.n_recent >= d.rules.count || l.imp_recent >= d.rules.important; }
   }
+  for (const l of d.leaks) l._rules = d.rules;
   return d;
 }
 const stateOf = (l) => (l.risk ? 'risk' : l.resolved ? 'ok' : 'active');
@@ -44,6 +45,37 @@ async function createAt(level, x, y) {
     description: desc.value.trim(), important: imp.checked, photo, created_at: new Date().toISOString() });
   toast('Fuite ajoutée au plan', 'ok');
   emit('route');
+}
+
+// Contrôle visuel quotidien des fuites (validation de la tâche du semainier, ou depuis le registre).
+export async function leakControl(task = null) {
+  const d = await load();
+  const follow = d.leaks.filter((l) => !l.resolved || l.risk).sort((a, b) => (b.risk - a.risk) || (a.level > b.level ? 1 : -1));
+  const seen = h('input', { type: 'checkbox' });
+  const status = new Map(follow.map((l) => [l.uuid, false]));
+  const rows = follow.map((l) => {
+    const btns = [['ras', 'RAS'], ['wet', 'Mouillé']].map(([k, lbl]) => h('button', { type: 'button', class: `seg ${k === 'ras' ? 'ok on' : 'nok'}`, 'data-k': k, onclick: () => {
+      status.set(l.uuid, k === 'wet'); btns.forEach((b) => b.classList.toggle('on', b.dataset.k === k));
+    } }, lbl));
+    return h('div', { class: 'item' }, h('div', { class: 'item-head' }, h('b', {}, l.risk ? '⚠️ ' : '', l.title), h('small', { class: 'muted' }, `${LEVELS[l.level]}${l.zone ? ' · ' + l.zone : ''}${l.last_check_at ? ` · vu le ${fmtDateTime(l.last_check_at)}` : ''}`)),
+      h('div', { class: 'segs' }, btns));
+  });
+  const comment = h('textarea', { rows: 2, placeholder: 'Remarque (facultatif) : nouvelle tache, bac presque plein…' });
+  const ok = await modal('Contrôle des fuites', h('div', { class: 'form' },
+    h('label', { class: 'check big-check' }, seen, " J'ai effectué le contrôle visuel des faux plafonds"),
+    h('p', { class: 'muted small' }, "Un contrôle visuel suffit : plaques de faux plafond mouillées ou non. Pas besoin d'ouvrir les bacs."),
+    follow.length ? h('div', {}, h('h3', {}, `Fuites suivies (${follow.length})`), rows) : h('p', { class: 'muted' }, 'Aucune fuite active au registre.'),
+    comment,
+    h('p', { class: 'muted small' }, 'Pour une nouvelle fuite, signale-la sur le plan (onglet Fuites).')),
+  [{ label: 'Annuler', class: 'ghost', value: false }, { label: 'Valider le contrôle', onclick: () => { if (!seen.checked) { toast('Coche « contrôle visuel effectué » pour valider.', 'err'); return false; } return true; } }]);
+  if (!ok) return false;
+  const at = new Date().toISOString();
+  const wet = follow.filter((l) => status.get(l.uuid));
+  for (const l of follow) await enqueue({ kind: 'leak_check', uuid: uuid(), leak_id: l.id || null, leak_uuid: l.uuid, at, wet: status.get(l.uuid), comment: status.get(l.uuid) ? comment.value.trim() : '' });
+  if (task) await enqueue({ kind: 'task', uuid: uuid(), task_id: task.id, done_at: at, ot: '', comment: `Contrôle visuel effectué — ${follow.length - wet.length} RAS${wet.length ? `, ${wet.length} mouillé(s) : ${wet.map((l) => l.title).join(', ')}` : ''}${comment.value.trim() ? ' — ' + comment.value.trim() : ''}` });
+  toast(wet.length ? `Contrôle enregistré — ${wet.length} fuite(s) mouillée(s) inscrite(s) en intervention` : 'Contrôle des fuites enregistré', 'ok');
+  emit('route');
+  return true;
 }
 
 async function intervene(l, opts = {}) {
@@ -73,6 +105,7 @@ async function leakPanel(l) {
     h('div', { class: 'leak-stats' },
       h('div', {}, h('b', {}, l.n), h('small', {}, 'interventions')), h('div', {}, h('b', {}, l.n_recent), h('small', {}, 'sur 30 j')), h('div', {}, h('b', {}, l.imp), h('small', {}, 'importantes')), h('div', {}, h('b', {}, l.tray_recent || 0), h('small', {}, 'bacs vidés 30 j'))),
     l.risk ? h('p', { class: 'notice bad' }, '⚠️ Fuite à risque : interventions trop fréquentes. Une réparation de fond (OT Expansive) est à prévoir.') : null,
+    l.last_check_at ? h('p', { class: l.stale ? 'bad-txt small' : 'muted small' }, `Dernier contrôle : ${fmtDateTime(l.last_check_at)} (${l.last_check_initials || '?'})${l.stale ? ` — plus de ${l._rules?.check_days || 3} jours !` : ''}`) : null,
     h('p', { class: 'muted small' }, `Signalée par ${l.created_name || l.initials} le ${fmtDateTime(l.created_at)}${l.important ? ' · importante' : ''}${l.pending ? ' · en attente d\'envoi' : ''}`),
     l.description ? h('p', { class: 'pre' }, l.description) : null, photoImg(d.photo),
     d.interventions?.length ? h('div', {}, h('h3', {}, 'Interventions'), d.interventions.map((i) => h('div', { class: `line ${i.important ? 'imp' : ''}` },
@@ -82,10 +115,12 @@ async function leakPanel(l) {
     isAdmin() && l.id ? { label: '✏️ Modifier', class: 'ghost', value: 'edit' } : null,
     isAdmin() && l.id ? { label: '📍 Replacer', class: 'ghost', value: 'move' } : null,
     expansiveAvailable() && l.id ? { label: 'OT Expansive', class: 'ghost', value: 'ot' } : null,
+    { label: '👁 Contrôlé RAS', class: 'ghost', value: 'seen' },
     { label: '🪣 Bac vidé', class: 'ghost', value: 'tray' },
     { label: '💧 Intervenir', value: 'int' }].filter(Boolean));
   if (res === 'int') return intervene(l);
   if (res === 'tray') return intervene(l, { tray: true });
+  if (res === 'seen') { await enqueue({ kind: 'leak_check', uuid: uuid(), leak_id: l.id || null, leak_uuid: l.uuid, at: new Date().toISOString(), wet: false }); toast('Contrôle visuel enregistré (RAS)', 'ok'); return emit('route'); }
   if (res === 'edit') return editLeak(l, d);
   if (res === 'move') { sessionStorage.setItem('leak-move', String(l.id)); return go(`#/fuites?v=${l.level}&move=${l.id}`); }
   if (res === 'ot') return sendToExpansive({ id: null, title: `Fuite : ${l.title}`, description: `${l.description}\nFuite ${l.risk ? 'À RISQUE — ' : ''}${l.n} intervention(s) dont ${l.imp} importante(s).`, zone: `${LEVELS[l.level]} ${l.zone}`, priority: l.risk ? 'haute' : 'normale', created_name: state.me.name, created_at: new Date().toISOString() }, { direct: true, photoField });
@@ -181,7 +216,7 @@ export async function viewFuites(params) {
   }
   const totals = { active: d.leaks.filter((l) => !l.resolved && !l.risk).length, risk: d.leaks.filter((l) => l.risk).length, month: d.leaks.reduce((s, l) => s + l.n_recent, 0) };
   return h('div', { class: 'view wide' },
-    h('div', { class: 'view-head' }, h('h2', {}, 'Registre des fuites'), toggle),
+    h('div', { class: 'view-head' }, h('h2', {}, 'Registre des fuites'), h('div', { class: 'row-btns' }, h('button', { class: 'btn small', onclick: () => leakControl() }, '👁 Contrôle visuel'), toggle)),
     d.offline ? h('p', { class: 'notice' }, 'Hors connexion : données de la dernière synchronisation.') : null,
     h('div', { class: 'stats' },
       h('div', { class: `stat ${totals.risk ? 'bad' : 'good'}` }, h('b', {}, totals.risk), h('span', {}, 'à risque')),

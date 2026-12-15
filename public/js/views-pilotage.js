@@ -309,7 +309,7 @@ function listEditor(c) {
 async function adminWeekTasks() {
   const { weekTasks, checklists } = await api('/api/admin/config');
   const linkOpts = [['', 'Aucun (case à cocher)'], ...Object.entries(SLOTS).map(([k, v]) => [`temp:${k}`, `Relevés de température — ${v.label.toLowerCase()} (automatique)`]),
-    ...checklists.map((c) => [`checklist:${c.id}`, `Ronde « ${c.name} » (automatique)`])];
+    ...checklists.map((c) => [`checklist:${c.id}`, `Ronde « ${c.name} » (automatique)`]), ['leaks', 'Contrôle des fuites (validation avec contrôle visuel)']];
   const edit = async (t = { section: 'ouverture', category: 'batiment', days: '1234567', notes: '{}', needs_time: 0, needs_ot: 0, link: '', active: 1, sort: weekTasks.length + 1 }) => {
     const label = h('input', { value: t.label || '' }), help = h('input', { value: t.help || '', placeholder: 'Précision affichée sous la tâche' });
     const section = h('select', {}, Object.entries(SECTIONS).map(([k, v]) => h('option', { value: k, selected: t.section === k }, v.label)));
@@ -385,13 +385,15 @@ async function plansSettingsCard() {
         try { await api(`/api/admin/plans/${name}`, { method: 'POST', form: fd }); toast('Plan enregistré', 'ok'); emit('route'); } catch (e) { toast(e.message, 'err'); }
       } }, 'Déposer'));
   };
+  const cd = h('input', { type: 'number', min: 1, value: d.rules.check_days || 3, style: { width: '5em' } });
   const c = h('input', { type: 'number', min: 2, value: d.rules.count, style: { width: '5em' } }), dd = h('input', { type: 'number', min: 1, value: d.rules.days, style: { width: '5em' } }), im = h('input', { type: 'number', min: 1, value: d.rules.important, style: { width: '5em' } });
   return h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Plans du club (registre des fuites)'),
     h('p', { class: 'muted small' }, 'Les 3 images fournies (plan_rdc, plan_etage, plan_vue3d). Utilise ces fichiers-là : les fuites de la vue 3D sont positionnées d\'après eux.'),
     up('rdc', 'Plan RDC'), up('etage', 'Plan étage 1'), up('axo', 'Vue 3D (axonométrique)'),
     h('div', { class: 'label' }, 'Fuite « à risque » si, sur', h('div', { class: 'row' }, h('label', {}, 'jours', dd), h('label', {}, 'interventions ≥', c), h('label', {}, 'ou importantes ≥', im))),
+    h('label', {}, "Rappel à l'accueil si une fuite à risque n'est pas contrôlée depuis (jours)", cd),
     h('button', { class: 'btn small', onclick: async () => {
-      try { await api('/api/admin/leak-rules', { method: 'POST', body: { leak_risk_count: c.value, leak_risk_days: dd.value, leak_risk_important: im.value } }); toast('Règle enregistrée', 'ok'); } catch (e) { toast(e.message, 'err'); }
+      try { await api('/api/admin/leak-rules', { method: 'POST', body: { leak_risk_count: c.value, leak_risk_days: dd.value, leak_risk_important: im.value, leak_check_days: cd.value } }); toast('Règle enregistrée', 'ok'); } catch (e) { toast(e.message, 'err'); }
     } }, 'Enregistrer la règle'));
 }
 async function mailSettingsCard() {

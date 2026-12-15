@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { db, audit, seedIfEmpty, PHOTO_DIR, DATA_DIR } from './db.js';
 import { dayKey, periodKey, weekKey, mondayOf, addDays, parseDay, monthKey, SLOTS, pointSlots, slotAt } from '../public/js/period.js';
 import { exportXlsx } from './export.js';
-import { applyEcsPreset, applySemainierPreset, applyExpansiveDefaults } from './presets.js';
+import { applyEcsPreset, applySemainierPreset, applyExpansiveDefaults, applyLeakLinkPreset } from './presets.js';
 import * as EX from './expansive.js';
 import * as LB from './logbook.js';
 import * as JOBS from './jobs.js';
@@ -37,6 +37,7 @@ seedIfEmpty();
 applyEcsPreset();
 applySemainierPreset();
 applyExpansiveDefaults();
+applyLeakLinkPreset();
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'warn' }, bodyLimit: 2 * 1024 * 1024, trustProxy: true });
 await app.register(fastifyCookie);
@@ -202,6 +203,7 @@ const insReading = db.prepare(`INSERT OR IGNORE INTO readings (uuid, point_id, v
 const insEvent = db.prepare(`INSERT OR IGNORE INTO events (uuid, title, details, zone, start_day, end_day, start_time, end_time, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`);
 const insLeak = db.prepare(`INSERT OR IGNORE INTO leaks (uuid, level, x, y, title, zone, description, important, photo, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
 const insLeakInt = db.prepare(`INSERT OR IGNORE INTO leak_interventions (uuid, leak_id, user_id, at, important, action, resolved, photo, tray_emptied) VALUES (?,?,?,?,?,?,?,?,?)`);
+const insLeakCheck = db.prepare(`INSERT OR IGNORE INTO leak_checks (uuid, leak_id, user_id, at, wet) VALUES (?,?,?,?,?)`);
 const insNote = db.prepare(`INSERT OR IGNORE INTO notes (uuid, text, important, pinned_until, photo, user_id, at) VALUES (?,?,?,?,?,?,?)`);
 const insAnomaly = db.prepare(`INSERT OR IGNORE INTO anomalies (uuid, title, description, zone, priority, source, source_ref, photo, created_by, created_at)
   VALUES (@uuid,@title,@description,@zone,@priority,@source,@source_ref,@photo,@created_by,@created_at)`);
@@ -324,6 +326,18 @@ app.post('/api/sync', { preHandler: tech }, async (req) => {
         insLeakInt.run(i.uuid, leak.id, uid, iso(clientTime(i.at)), i.important ? 1 : 0, str(i.action, 1000), i.resolved ? 1 : 0, photoRef(i.photo), i.tray_emptied ? 1 : 0);
         accepted.push(i.uuid);
       } catch (err) { rejected.push({ uuid: i.uuid, error: err.message }); }
+    }
+    for (const c of (body.leak_checks || []).slice(0, 300)) {
+      try {
+        if (!uuidOk(c.uuid)) fail(400, 'uuid');
+        const leak = uuidOk(c.leak_uuid) ? db.prepare('SELECT id FROM leaks WHERE uuid = ?').get(c.leak_uuid) : db.prepare('SELECT id FROM leaks WHERE id = ?').get(c.leak_id);
+        if (!leak) fail(400, 'Fuite inconnue');
+        const at = iso(clientTime(c.at));
+        const r = insLeakCheck.run(c.uuid, leak.id, uid, at, c.wet ? 1 : 0);
+        // plaque mouillée constatée = la fuite est active : on l'inscrit comme intervention
+        if (r.changes && c.wet) insLeakInt.run(derivedUuid(c.uuid, 'w'), leak.id, uid, at, 0, `Contrôle visuel : faux plafond mouillé${c.comment ? ' — ' + str(c.comment, 300) : ''}`, 0, null, 0);
+        accepted.push(c.uuid);
+      } catch (err) { rejected.push({ uuid: c.uuid, error: err.message }); }
     }
     for (const n of (body.notes || []).slice(0, 100)) {
       try {
@@ -515,7 +529,7 @@ app.post('/api/admin/plans/:name', { preHandler: admin }, async (req) => {
   return { ok: true };
 });
 app.post('/api/admin/leak-rules', { preHandler: admin }, async (req) => {
-  for (const [k, lo, hi] of [['leak_risk_count', 2, 50], ['leak_risk_days', 1, 365], ['leak_risk_important', 1, 50]]) {
+  for (const [k, lo, hi] of [['leak_risk_count', 2, 50], ['leak_risk_days', 1, 365], ['leak_risk_important', 1, 50], ['leak_check_days', 1, 60]]) {
     const v = Number(req.body?.[k]); if (!(v >= lo && v <= hi)) fail(400, 'Valeur invalide');
     db.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').run(k, String(Math.round(v)));
   }
@@ -779,7 +793,7 @@ app.post('/api/admin/week-tasks', { preHandler: admin }, async (req) => {
   const b = req.body || {};
   const notes = {};
   for (const [k, v] of Object.entries(b.notes || {})) if (/^[1-7*]$/.test(k) && str(v, 40)) notes[k] = str(v, 40);
-  const link = /^(temp:(matin|midi|soir)|checklist:\d+)?$/.test(b.link || '') ? b.link || '' : '';
+  const link = /^(temp:(matin|midi|soir)|checklist:\d+|leaks)?$/.test(b.link || '') ? b.link || '' : '';
   const row = { section: ['ouverture', 'midi', 'soir'].includes(b.section) ? b.section : 'ouverture', category: str(b.category, 20) || 'batiment', label: str(b.label, 150), help: str(b.help, 300),
     days: [...new Set(String(b.days || '').replace(/[^1-7]/g, ''))].sort().join(''), notes: JSON.stringify(notes), needs_time: b.needs_time ? 1 : 0, needs_ot: b.needs_ot ? 1 : 0, link,
     sort: Math.round(num(b.sort) || 0), active: b.active === false ? 0 : 1 };
