@@ -2,6 +2,7 @@ import { h, toast, modal, api, state, emit, fmtTime, fmtDate, fmtDateTime, fmtNu
 import { clearAll } from './store.js';
 import { FREQ_LABEL, DAYS, dayKey, addDays, SLOTS, pointSlots } from './period.js';
 import { photoImg } from './views-terrain.js';
+import { ui2, setUi2 } from './views-v2.js';
 
 const go = (hash) => { location.hash = hash; };
 const offline = (e, back = '#/') => h('div', { class: 'view' }, h('a', { class: 'back', href: back }, '‹ Retour'), h('p', { class: 'empty' }, e.status === 0 ? 'Cet écran nécessite une connexion.' : e.message));
@@ -19,7 +20,7 @@ export async function viewDashboard() {
   const todayIds = new Set(d.status.readings.filter((r) => r.day === d.status.day).map((r) => r.point_id));
   const missing = d.points.filter((p) => p.frequency === 'daily' && !todayIds.has(p.id));
   return h('div', { class: 'view wide' },
-    h('h2', {}, 'Pilotage'),
+    h('div', { class: 'view-head' }, h('h2', {}, 'Pilotage'), h('a', { class: 'btn small', href: '#/pilotage/mois' }, '📊 Synthèse du mois')),
     h('div', { class: 'stats' },
       h('div', { class: `stat ${rate(cur) < 80 ? 'bad' : 'good'}` }, h('b', {}, `${rate(cur)} %`), h('span', {}, 'réalisé cette semaine')),
       d.expansive?.connected ? h('a', { class: `stat ${d.expansive.attente ? 'warn' : 'good'}`, href: '#/anomalies' }, h('b', {}, d.expansive.attente), h('span', {}, `OT en attente · ${d.expansive.en_cours} en cours`))
@@ -443,6 +444,10 @@ export function viewAccount() {
     h('h2', {}, 'Mon compte'),
     h('div', { class: 'card' }, h('p', {}, h('b', {}, state.me.name), ` (${state.me.initials}) · ${ROLE[state.me.role]}`), h('p', { class: 'muted small' }, `Identifiant : ${state.me.login}`)),
     isManager() ? h('div', { class: 'quick mobile-only' }, h('a', { class: 'btn', href: '#/pilotage' }, '📊 Pilotage'), isAdmin() ? h('a', { class: 'btn ghost', href: '#/admin' }, '⚙️ Administration') : null) : null,
+    h('div', { class: 'card' }, h('h3', {}, 'Interface'),
+      h('p', { class: 'small' }, ui2() ? "Tu utilises l'interface simplifiée (essai) : accueil = semainier du jour + alertes, 5 onglets." : "Essaie l'interface simplifiée : l'accueil devient le semainier du jour avec les alertes en tête, et le menu passe à 5 onglets."),
+      h('button', { class: `btn ${ui2() ? 'ghost' : ''}`, onclick: () => setUi2(!ui2()) }, ui2() ? "Revenir à l'interface actuelle" : "Essayer l'interface simplifiée"),
+      h('p', { class: 'muted small' }, 'Réglage propre à cet appareil.')),
     h('div', { class: 'card' }, h('h3', {}, 'Synchronisation'),
       h('p', {}, state.queue.length ? `${state.queue.length} saisie(s) en attente d'envoi.` : 'Tout est envoyé.'),
       state.queue.filter((q) => q.error).map((q) => h('p', { class: 'bad-txt small' }, `Refusée : ${q.error}`)),

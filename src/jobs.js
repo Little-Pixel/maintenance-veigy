@@ -5,6 +5,7 @@ import path from 'node:path';
 import { db, PHOTO_DIR, audit } from './db.js';
 import { buildLogbook, templates } from './logbook.js';
 import { exportXlsx } from './export.js';
+import { monthReport, reportHtml } from './report.js';
 
 const meta = (k, d = '') => db.prepare('SELECT v FROM meta WHERE k = ?').get(k)?.v ?? d;
 const setMeta = (k, v) => db.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').run(k, String(v));
@@ -60,7 +61,7 @@ export async function sendMonthly(month, kind = 'carnet-mensuel') {
   if (!attachments.length && !notes.length) throw new Error('Aucun document à envoyer (vérifie les options).');
   await sendMail({ kind, ref: month, attachments,
     subject: `Carnet ECS — ${label} — David Lloyd Veigy`,
-    html: `<p>Bonjour,</p><p>Ci-joint les relevés de ${label} générés par l'appli maintenance, prêts à imprimer (A3 paysage).</p>${notes.map((n) => `<p>${n}</p>`).join('')}<p style="color:#888">Envoi automatique — appli maintenance Veigy.</p>` });
+    html: `<p>Bonjour,</p><p>Ci-joint les relevés de ${label} générés par l'appli maintenance, prêts à imprimer (A3 paysage). La synthèse du mois est ci-dessous.</p>${notes.map((n) => `<p>${n}</p>`).join('')}<hr>${reportHtml(monthReport(month))}<p style="color:#888">Envoi automatique — appli maintenance Veigy.</p>` });
 }
 
 // Purge des photos au-delà de la durée de conservation.

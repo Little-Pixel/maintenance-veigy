@@ -6,6 +6,7 @@ import * as S from './views-semainier.js';
 import * as O from './views-ot.js';
 import * as N from './views-notes.js';
 import * as F from './views-fuites.js';
+import * as V from './views-v2.js';
 
 const app = $('#app');
 
@@ -45,6 +46,21 @@ function mustChangeScreen() {
 }
 
 // ------------------------------------------------------------------ coque
+// Interface simplifiée (essai) : 5 onglets sur téléphone, le reste dans « Plus ».
+const NAV2 = [
+  ['#/', '🏠', 'Accueil', () => true],
+  ['#/releves', '🌡️', 'Relevés', () => true],
+  ['#/semainier/semaine', '▦', 'Semaine', () => true, 'desk'],
+  ['#/fuites', '💧', 'Fuites', () => true],
+  ['#/notes', '📣', 'Transmis.', () => true, 'desk'],
+  ['#/anomalies', '🔧', 'OT', () => true],
+  ['#/rondes', '✅', 'Rondes', () => true, 'desk'],
+  ['#/pilotage/mois', '📊', 'Ce mois', isManager, 'desk'],
+  ['#/pilotage', '🧭', 'Pilotage', isManager, 'desk'],
+  ['#/admin', '⚙️', 'Admin', isAdmin, 'desk'],
+  ['#/plus', '☰', 'Plus', () => true, 'mob'],
+  ['#/compte', '👤', 'Compte', () => true, 'desk'],
+];
 const NAV = [
   ['#/', '🏠', 'Accueil', () => true],
   ['#/releves', '🌡️', 'Relevés', () => true],
@@ -66,11 +82,10 @@ function shell() {
     syncBtn.title = state.syncError || '';
   };
   on('sync', updSync); on('change', updSync); updSync();
-  const nav = h('nav', { class: 'nav' }, NAV.filter((n) => n[3]()).map(([href, ico, label, , cls]) => h('a', { href, 'data-href': href, class: cls || '' }, h('span', {}, ico), h('small', {}, label))));
+  const nav = h('nav', { class: 'nav' }, (V.ui2() ? NAV2 : NAV).filter((n) => n[3]()).map(([href, ico, label, , cls]) => h('a', { href, 'data-href': href, class: cls || '' }, h('span', {}, ico), h('small', {}, label))));
   const badge = () => {
     const n = (state.notes || []).filter((x) => !x.read_at).length;
-    const a = nav.querySelector('a[data-href="#/notes"] span');
-    if (a) a.dataset.badge = n ? String(n) : '';
+    for (const sel of ['a[data-href="#/notes"] span', 'a[data-href="#/plus"] span']) { const a = nav.querySelector(sel); if (a) a.dataset.badge = n ? String(n) : ''; }
   };
   on('notes', badge);
   app.replaceChildren(h('header', { class: 'top' }, h('a', { class: 'logo', href: '#/' }, h('img', { src: '/icons/icon-192.png', alt: '' }), 'Maintenance'), syncBtn), h('main', { id: 'main' }), nav);
@@ -86,13 +101,14 @@ async function route() {
   const token = ++routeToken;
   document.querySelectorAll('.nav a').forEach((a) => {
     const href = a.dataset.href.slice(1);
-    a.classList.toggle('on', href === '/' ? path === '/' : path.startsWith(href) || (href === '/releves' && path.startsWith('/historique')) || (href === '/compte' && /^\/(pilotage|admin)/.test(path) && window.innerWidth < 900));
+    a.classList.toggle('on', href === '/' ? path === '/' : (path === href || path.startsWith(href + '/') && !document.querySelector(`.nav a[data-href="#${path}"]`)) || (href === '/releves' && path.startsWith('/historique')) || (href === '/compte' && /^\/(pilotage|admin)/.test(path) && window.innerWidth < 900) || (href === '/plus' && /^\/(notes|rondes|semainier|pilotage|admin|compte|historique)/.test(path)));
   });
   const main = $('#main');
   let view;
   try {
     const [a, b] = seg;
-    if (!a) view = await T.viewHome();
+    if (!a) view = V.ui2() ? await V.viewHome2(params) : await T.viewHome();
+    else if (a === 'plus') view = await V.viewPlus();
     else if (a === 'notes') view = await N.viewNotes();
     else if (a === 'fuites') view = await F.viewFuites(params);
     else if (a === 'releves') view = b ? await T.viewReading(b, params) : T.viewPoints(params);
@@ -100,7 +116,7 @@ async function route() {
     else if (a === 'rondes') view = b ? await T.viewRun(b, params) : T.viewChecklists();
     else if (a === 'semainier') view = b === 'semaine' ? await S.viewWeekGrid(params) : b === 'calendrier' ? await S.viewCalendar(params) : await S.viewDay(params);
     else if (a === 'anomalies') view = await O.viewOT(params);
-    else if (a === 'pilotage' && isManager()) view = b === 'validation' ? await P.viewValidation(params) : b === 'ronde' ? await P.viewRunDetail(seg[2]) : b === 'export' ? await P.viewExport() : await P.viewDashboard();
+    else if (a === 'pilotage' && isManager()) view = b === 'validation' ? await P.viewValidation(params) : b === 'ronde' ? await P.viewRunDetail(seg[2]) : b === 'export' ? await P.viewExport() : b === 'mois' ? await V.viewMonth(params) : await P.viewDashboard();
     else if (a === 'admin' && isAdmin()) view = await P.viewAdmin(params);
     else if (a === 'compte') view = P.viewAccount();
     else view = h('div', { class: 'view' }, h('p', {}, 'Page introuvable. '), h('a', { href: '#/' }, 'Accueil'));

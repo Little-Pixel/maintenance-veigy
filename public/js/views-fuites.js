@@ -216,11 +216,10 @@ export async function viewFuites(params) {
   }
   const totals = { active: d.leaks.filter((l) => !l.resolved && !l.risk).length, risk: d.leaks.filter((l) => l.risk).length, month: d.leaks.reduce((s, l) => s + l.n_recent, 0) };
   return h('div', { class: 'view wide' },
-    h('div', { class: 'view-head' }, h('h2', {}, 'Registre des fuites'), h('div', { class: 'row-btns' }, h('button', { class: 'btn small', onclick: () => leakControl() }, '👁 Contrôle visuel'), toggle)),
+    h('div', { class: 'view-head' }, h('h2', {}, 'Registre des fuites'), h('button', { class: 'btn small', onclick: () => leakControl() }, '👁 Contrôle visuel')),
     d.offline ? h('p', { class: 'notice' }, 'Hors connexion : données de la dernière synchronisation.') : null,
-    h('div', { class: 'stats' },
-      h('div', { class: `stat ${totals.risk ? 'bad' : 'good'}` }, h('b', {}, totals.risk), h('span', {}, 'à risque')),
-      h('div', { class: 'stat warn' }, h('b', {}, totals.active), h('span', {}, 'actives')),
-      h('div', { class: 'stat' }, h('b', {}, totals.month), h('span', {}, `interventions (${d.rules.days} j)`))),
-    tabs, body, tab !== 'liste' ? legend(d) : null);
+    h('div', { class: 'leak-sum' },
+      h('span', { class: totals.risk ? 'bad-txt' : '' }, h('b', {}, totals.risk), ' à risque'), h('span', {}, h('b', {}, totals.active), ' actives'),
+      h('span', { class: 'muted' }, h('b', {}, totals.month), ` interventions sur ${d.rules.days} j`)),
+    tabs, body, tab !== 'liste' ? legend(d) : null, toggle);
 }

@@ -15,6 +15,7 @@ import * as EX from './expansive.js';
 import * as LB from './logbook.js';
 import * as JOBS from './jobs.js';
 import * as LK from './leaks.js';
+import { monthReport } from './report.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8090);
@@ -724,6 +725,7 @@ app.get('/api/export/logbook', { preHandler: manager }, async (req, reply) => {
     return buf;
   } catch (e) { fail(400, e.message); }
 });
+app.get('/api/report', { preHandler: manager }, async (req) => monthReport(/^\d{4}-\d{2}$/.test(String(req.query.month)) ? String(req.query.month) : monthKey()));
 app.get('/api/logbook/templates', { preHandler: manager }, async () => ({ years: LB.templates() }));
 app.post('/api/admin/logbook-template', { preHandler: admin }, async (req) => {
   const part = await req.file();
