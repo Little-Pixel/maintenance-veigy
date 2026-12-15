@@ -152,7 +152,7 @@ if (!cols('points').includes('slots')) db.exec("ALTER TABLE points ADD COLUMN sl
 if (!cols('readings').includes('slot')) db.exec("ALTER TABLE readings ADD COLUMN slot TEXT NOT NULL DEFAULT ''");
 db.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
 if (!cols('checklists').includes('tour_slot')) db.exec("ALTER TABLE checklists ADD COLUMN tour_slot TEXT NOT NULL DEFAULT ''");
-for (const [c, def] of [['treatment', "TEXT NOT NULL DEFAULT ''"], ['ot_number', "TEXT NOT NULL DEFAULT ''"], ['mod_visa_by', 'INTEGER'], ['mod_visa_at', 'TEXT'], ['expansive_sent_at', 'TEXT'], ['expansive_sent_by', 'INTEGER']]) {
+for (const [c, def] of [['treatment', "TEXT NOT NULL DEFAULT ''"], ['ot_number', "TEXT NOT NULL DEFAULT ''"], ['mod_visa_by', 'INTEGER'], ['mod_visa_at', 'TEXT'], ['expansive_sent_at', 'TEXT'], ['expansive_sent_by', 'INTEGER'], ['expansive_summary', "TEXT NOT NULL DEFAULT ''"]]) {
   if (!cols('anomalies').includes(c)) db.exec(`ALTER TABLE anomalies ADD COLUMN ${c} ${def}`);
 }
 for (const [c, def] of [['treatment', "TEXT NOT NULL DEFAULT ''"], ['ot_number', "TEXT NOT NULL DEFAULT ''"], ['priority', "TEXT NOT NULL DEFAULT ''"]]) {

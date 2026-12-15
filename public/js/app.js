@@ -3,6 +3,7 @@ import { kv } from './store.js';
 import * as T from './views-terrain.js';
 import * as P from './views-pilotage.js';
 import * as S from './views-semainier.js';
+import * as O from './views-ot.js';
 
 const app = $('#app');
 
@@ -47,7 +48,7 @@ const NAV = [
   ['#/releves', '🌡️', 'Relevés', () => true],
   ['#/semainier', '📋', 'Semainier', () => true],
   ['#/rondes', '✅', 'Rondes', () => true],
-  ['#/anomalies', '⚠️', 'Anomalies', () => true],
+  ['#/anomalies', '🔧', 'OT', () => true],
   ['#/pilotage', '📊', 'Pilotage', isManager, 'desk'],
   ['#/admin', '⚙️', 'Admin', isAdmin, 'desk'],
   ['#/compte', '👤', 'Compte', () => true],
@@ -86,7 +87,7 @@ async function route() {
     else if (a === 'historique') view = await T.viewHistory(params);
     else if (a === 'rondes') view = b ? await T.viewRun(b, params) : T.viewChecklists();
     else if (a === 'semainier') view = b === 'semaine' ? await S.viewWeekGrid(params) : await S.viewDay(params);
-    else if (a === 'anomalies') view = b === 'nouvelle' ? T.viewNewAnomaly() : b ? await T.viewAnomaly(b) : await T.viewAnomalies(params);
+    else if (a === 'anomalies') view = await O.viewOT(params);
     else if (a === 'pilotage' && isManager()) view = b === 'validation' ? await P.viewValidation(params) : b === 'ronde' ? await P.viewRunDetail(seg[2]) : b === 'export' ? P.viewExport() : await P.viewDashboard();
     else if (a === 'admin' && isAdmin()) view = await P.viewAdmin(params);
     else if (a === 'compte') view = P.viewAccount();

@@ -22,7 +22,9 @@ export async function viewDashboard() {
     h('h2', {}, 'Pilotage'),
     h('div', { class: 'stats' },
       h('div', { class: `stat ${rate(cur) < 80 ? 'bad' : 'good'}` }, h('b', {}, `${rate(cur)} %`), h('span', {}, 'réalisé cette semaine')),
-      h('a', { class: `stat ${openA ? 'bad' : 'good'}`, href: '#/anomalies' }, h('b', {}, openA), h('span', {}, `anomalies ouvertes${urgent ? ` (${urgent} haute/urgente)` : ''}`)),
+      d.expansive?.connected ? h('a', { class: `stat ${d.expansive.attente ? 'warn' : 'good'}`, href: '#/anomalies' }, h('b', {}, d.expansive.attente), h('span', {}, `OT en attente · ${d.expansive.en_cours} en cours`))
+        : h('a', { class: 'stat warn', href: '#/anomalies' }, h('b', {}, '—'), h('span', {}, 'Expansive non connecté')),
+      d.expansive?.to_send ? h('a', { class: 'stat bad', href: '#/anomalies' }, h('b', {}, d.expansive.to_send), h('span', {}, 'NOK à envoyer à Expansive')) : null,
       h('a', { class: `stat ${d.pending ? 'warn' : 'good'}`, href: '#/pilotage/validation' }, h('b', {}, d.pending), h('span', {}, 'rondes à contre-valider')),
       h('div', { class: `stat ${d.oor.length ? 'bad' : 'good'}` }, h('b', {}, d.oor.length), h('span', {}, 'hors limites (7 j)'))),
     h('div', { class: 'grid2' },
@@ -38,9 +40,11 @@ export async function viewDashboard() {
       h('section', { class: 'card' }, h('h3', {}, 'Hors limites (7 derniers jours)'),
         d.oor.length ? d.oor.map((r) => h('div', { class: 'line' }, h('b', { class: 'bad-txt' }, `${fmtNum(r.value)} °C`), ` ${r.code} ${r.label} · ${fmtDateTime(r.taken_at)} · ${r.initials}`))
           : h('p', { class: 'good-txt' }, '✓ Aucun.')),
-      h('section', { class: 'card' }, h('h3', {}, 'Anomalies les plus anciennes'),
-        d.oldest.length ? d.oldest.map((a) => h('a', { class: 'line', href: `#/anomalies/${a.id}` }, h('span', { class: `prio ${a.priority}` }, a.priority), ` ${a.title} · ${fmtDate(a.created_at)}`))
-          : h('p', { class: 'good-txt' }, '✓ Aucune anomalie ouverte.'))),
+      h('section', { class: 'card' }, h('h3', {}, 'OT Expansive les plus anciens'),
+        !d.expansive?.connected ? h('p', { class: 'muted' }, 'Expansive non connecté.')
+          : d.expansive.oldest.length ? d.expansive.oldest.map((w) => h('a', { class: 'line', href: `${d.expansive.origin}/work-order/${w.id}`, target: '_blank', rel: 'noopener' },
+            h('b', {}, w.ref), ` ${w.summary} · ${w.state} · ${Math.floor((Date.now() - new Date(w.created_at)) / 86400000)} j`))
+            : h('p', { class: 'good-txt' }, '✓ Aucun OT ouvert.'))),
     h('div', { class: 'quick' },
       h('a', { class: 'btn', href: '#/pilotage/validation' }, '✔ Contre-validation'),
       h('a', { class: 'btn ghost', href: '#/pilotage/export' }, '⬇ Export Excel'),

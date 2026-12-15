@@ -213,3 +213,7 @@ textarea { resize: vertical; margin-top: .5rem; }
 @media (max-width: 899px) { .nav a.desk { display: none; } }
 @media (min-width: 900px) { .mobile-only { display: none; } }
 .prio.haute, .prio.urgente { background: var(--bad); color: #fff; } .prio.normale { background: var(--accent); color: #3b2500; }
+button.anom { width: 100%; text-align: left; border: 0; border-left: 5px solid var(--line); font: inherit; color: inherit; cursor: pointer; }
+button.anom.prio-urgente { border-left-color: var(--bad); } button.anom.prio-haute { border-left-color: var(--bad); } button.anom.prio-normale { border-left-color: var(--accent); } button.anom.prio-basse { border-left-color: #6b7b82; }
+.ex-status.ok { border-left: 5px solid var(--good); } .ex-status.off { border-left: 5px solid var(--accent); }
+.ex-status p { margin: .2rem 0; }

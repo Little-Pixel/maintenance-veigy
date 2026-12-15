@@ -1,6 +1,5 @@
 import { h, $, toast, modal, api, state, enqueue, sync, emit, pointDone, pointStatus, checklistDone, todo, fmtTime, fmtDate, fmtDateTime, fmtDayLong, fmtNum, parseNum, limitsText, outOfRange, isManager, semainierSummary } from './core.js';
 import { kv, photos, uuid, shrinkImage } from './store.js';
-import { sendToExpansive, expansiveAvailable } from './expansive.js';
 import { FREQ_LABEL, DAYS, dueDay, dayKey, mondayOf, addDays, parseDay, periodKey, taskState, SLOTS, pointSlots, slotAt } from './period.js';
 
 const STATE_LABEL = { done: 'Fait', late: 'En retard', due: "Aujourd'hui", upcoming: 'À venir' };
@@ -120,7 +119,7 @@ export function viewHome() {
     h('div', { class: 'quick' },
       h('button', { class: 'btn', onclick: () => go('#/releves') }, '🌡️ Relevés de température'),
       h('button', { class: 'btn ghost', onclick: () => go('#/semainier') }, '📋 Semainier du jour'),
-      h('button', { class: 'btn ghost', onclick: () => go('#/anomalies/nouvelle') }, '⚠️ Signaler une anomalie')));
+      h('button', { class: 'btn ghost', onclick: () => go('#/anomalies?nouveau=1') }, '🔧 Créer un OT Expansive')));
 }
 
 // ------------------------------------------------------------------ relevés
@@ -343,110 +342,6 @@ export async function viewRun(id, params = new URLSearchParams()) {
   refresh();
   view.addEventListener('click', () => setTimeout(refresh, 0));
   return view;
-}
-
-// ------------------------------------------------------------------ registre des anomalies
-// Suivi détaillé des OT : dans Expansive. Ici : registre du club (constat, traitement, n° d'OT, visa MOD).
-const PRIO_LABEL = { haute: 'H', normale: 'M', basse: 'B', urgente: 'H' };
-const prioBadge = (p) => h('span', { class: `prio ${p}` }, PRIO_LABEL[p] || p);
-function treatmentBadge(a) {
-  if (a.treatment === 'fix') return h('span', { class: 'badge done' }, 'Corrigé (See it, Fix it)');
-  if (a.treatment === 'ot') return h('span', { class: `badge ${a.status === 'clôturée' ? 'done' : 'due'}` }, a.ot_number ? `OT n° ${a.ot_number}` : a.expansive_sent_at ? 'OT envoyé — n° à reporter' : 'OT à envoyer');
-  return h('span', { class: `badge ${a.status === 'clôturée' ? 'done' : 'late'}` }, a.status === 'clôturée' ? 'Clôturée' : 'À traiter');
-}
-function expansiveLinks() {
-  const s = state.settings || {};
-  return h('div', { class: 'row-btns' },
-    s.expansive_form_url ? h('a', { class: 'btn small ghost', href: s.expansive_form_url, target: '_blank', rel: 'noopener' }, 'Créer un OT Expansive ↗') : null,
-    s.expansive_login_url ? h('a', { class: 'btn small ghost', href: s.expansive_login_url, target: '_blank', rel: 'noopener' }, 'Suivi des OT sur Expansive ↗') : null);
-}
-export async function viewAnomalies(params) {
-  const filter = params.get('f') || 'ouvertes';
-  let list = [], offline = false;
-  try { list = await api(`/api/anomalies?status=${filter === 'closes' ? 'clôturée' : 'ouvertes'}`); await kv.set(`anomalies-${filter}`, list); }
-  catch { offline = true; list = (await kv.get(`anomalies-${filter}`)) || []; }
-  const pending = state.queue.filter((q) => q.kind === 'anomaly');
-  return h('div', { class: 'view' },
-    h('div', { class: 'view-head' }, h('h2', {}, 'Registre des anomalies'), h('a', { class: 'btn small', href: '#/anomalies/nouvelle' }, '+ Nouvelle anomalie')),
-    expansiveLinks(),
-    h('div', { class: 'tabs' },
-      h('a', { class: filter === 'ouvertes' ? 'on' : '', href: '#/anomalies' }, 'En cours (à traiter / OT)'),
-      h('a', { class: filter === 'closes' ? 'on' : '', href: '#/anomalies?f=closes' }, 'Clôturées')),
-    offline ? h('p', { class: 'notice' }, 'Hors connexion : liste de la dernière synchronisation.') : null,
-    pending.length && filter === 'ouvertes' ? pending.map((a) => h('div', { class: 'anom pending' }, h('b', {}, a.title), h('small', {}, '⏳ En attente d\'envoi'))) : null,
-    list.length ? list.map((a) => h('a', { class: `anom prio-${a.priority} ${a.status === 'clôturée' ? 'closed' : ''}`, href: `#/anomalies/${a.id}` },
-      h('div', {}, prioBadge(a.priority), ' ', treatmentBadge(a), h('b', {}, a.title)),
-      h('small', {}, `n°${a.id} · ${fmtDateTime(a.created_at)} · ${a.initials}${a.zone ? ' · ' + a.zone : ''}${a.source !== 'manuel' ? ' · ' + a.source : ''}${a.mod_visa_at ? ` · visa MOD ${a.visa_initials}` : ''}`)))
-      : h('p', { class: 'empty' }, filter === 'closes' ? 'Aucune anomalie clôturée.' : 'Aucune anomalie en cours 👍'));
-}
-export function viewNewAnomaly() {
-  let photo = null;
-  const tr = { priority: 'M' };
-  const title = h('input', { type: 'text', placeholder: 'Ex. : fuite sous lavabo vestiaire hommes', maxlength: 200 });
-  const zone = h('input', { type: 'text', placeholder: 'Zone / point n°', list: 'zones' });
-  const zones = h('datalist', { id: 'zones' }, [...new Set(state.points.map((p) => p.zone).concat(state.checklists.flatMap((c) => c.items.map((i) => i.section))).filter(Boolean))].map((z) => h('option', { value: z })));
-  const desc = h('textarea', { rows: 3, placeholder: 'Anomalie constatée, risque, mesure prise…' });
-  return h('div', { class: 'view narrow' },
-    h('a', { class: 'back', href: '#/anomalies' }, '‹ Registre'),
-    h('h2', {}, 'Nouvelle anomalie'),
-    h('div', { class: 'card form' },
-      h('label', {}, 'Anomalie constatée', title), h('label', {}, 'Zone', zone, zones),
-      h('label', {}, 'Commentaire', desc),
-      treatmentField(tr),
-      photoField((id) => { photo = id; }),
-      h('button', { class: 'btn big', onclick: async (e) => {
-        if (!title.value.trim()) { title.focus(); return toast('Décris l\'anomalie en une ligne.', 'err'); }
-        if (!tr.treatment) return toast('Choisis le traitement : corrigé sur place ou OT Expansive.', 'err');
-        e.target.disabled = true;
-        await enqueue({ kind: 'anomaly', uuid: uuid(), title: title.value.trim(), zone: zone.value.trim(), description: desc.value.trim(), photo, created_at: new Date().toISOString(), ...tr });
-        toast('Anomalie enregistrée', 'ok');
-        go('#/anomalies');
-      } }, 'Enregistrer')));
-}
-export async function viewAnomaly(id) {
-  let a;
-  try { a = await api(`/api/anomalies/${id}`); } catch (e) { return h('div', { class: 'view' }, h('a', { class: 'back', href: '#/anomalies' }, '‹ Registre'), h('p', { class: 'empty' }, e.status === 0 ? 'Le détail nécessite une connexion.' : e.message)); }
-  const closed = a.status === 'clôturée';
-  const note = h('textarea', { rows: 2, placeholder: 'Action réalisée, intervenant, suite…' });
-  const post = async (path, body, msg) => {
-    try { await api(path, { method: 'POST', body }); toast(msg, 'ok'); emit('route'); } catch (e) { toast(e.message, 'err'); }
-  };
-  const tr = { treatment: a.treatment || '', ot_number: a.ot_number || '', priority: { haute: 'H', urgente: 'H', normale: 'M', basse: 'B' }[a.priority] };
-  const canSend = !closed && a.treatment !== 'fix' && !a.ot_number && !a.expansive_sent_at && expansiveAvailable();
-  const needsTreatment = !closed && !a.expansive_sent_at && (!a.treatment || (a.treatment === 'ot' && !a.ot_number));
-  const otNum = h('input', { type: 'text', inputmode: 'numeric', placeholder: "N° reçu par e-mail" });
-  return h('div', { class: 'view narrow' },
-    h('a', { class: 'back', href: '#/anomalies' }, '‹ Registre'),
-    h('div', { class: 'card' },
-      h('div', {}, prioBadge(a.priority), ' ', treatmentBadge(a)),
-      h('h2', {}, a.title),
-      h('p', { class: 'muted' }, `n°${a.id} · ${a.created_name} · ${fmtDateTime(a.created_at)}`, a.zone ? ` · ${a.zone}` : '', a.source !== 'manuel' ? ` · origine : ${a.source}` : ''),
-      a.description ? h('p', { class: 'pre' }, a.description) : null,
-      photoImg(a.photo),
-      closed ? h('div', { class: 'notice good' }, h('b', {}, `Clôturée par ${a.closed_name} le ${fmtDateTime(a.closed_at)}`), h('p', { class: 'pre' }, a.closure_note), photoImg(a.closure_photo)) : null,
-      a.mod_visa_at ? h('p', { class: 'good-txt' }, `✓ Visa MOD : ${a.visa_name} le ${fmtDateTime(a.mod_visa_at)}`)
-        : isManager() ? h('button', { class: 'btn small ghost', onclick: () => post(`/api/anomalies/${a.id}/visa`, {}, 'Visa MOD enregistré') }, 'Viser (MOD)') : null),
-    canSend ? h('section', { class: 'card' }, h('h3', {}, 'Expansive'),
-      h('p', { class: 'muted small' }, "Crée l'OT directement chez Expansive, avec la photo, sans ressaisir le formulaire."),
-      h('button', { class: 'btn', onclick: () => sendToExpansive(a) }, "🔧 Envoyer l'OT à Expansive")) : null,
-    a.expansive_sent_at && !a.ot_number && !closed ? h('section', { class: 'card form' }, h('h3', {}, "N° d'OT Expansive"),
-      h('p', { class: 'muted small' }, `OT envoyé le ${fmtDateTime(a.expansive_sent_at)}. Reporte le n° reçu par e-mail.`), otNum,
-      h('button', { class: 'btn', onclick: () => otNum.value.trim() ? post(`/api/anomalies/${a.id}/ot-number`, { ot_number: otNum.value.trim() }, 'N° enregistré') : toast('Saisis le n°', 'err') }, 'Enregistrer le n°')) : null,
-    needsTreatment ? h('section', { class: 'card form' }, h('h3', {}, canSend ? 'Ou : traitement manuel' : 'Traitement'), treatmentField(tr),
-      h('button', { class: 'btn', onclick: () => {
-        if (!tr.treatment) return toast('Choisis le traitement.', 'err');
-        if (tr.treatment === 'ot' && !tr.ot_number) return toast("Saisis le n° d'OT Expansive.", 'err');
-        post(`/api/anomalies/${a.id}/treatment`, tr, 'Traitement enregistré');
-      } }, 'Enregistrer le traitement')) : null,
-    a.treatment === 'ot' && state.settings?.expansive_login_url ? h('a', { class: 'btn ghost', href: state.settings.expansive_login_url, target: '_blank', rel: 'noopener' }, `Suivre l'OT ${a.ot_number || ''} sur Expansive ↗`) : null,
-    a.notes.length ? h('section', {}, h('h3', {}, 'Suivi'), a.notes.map((n) => h('div', { class: 'note' }, h('small', { class: 'muted' }, `${n.user_name} · ${fmtDateTime(n.at)}`), h('p', { class: 'pre' }, n.text)))) : null,
-    h('section', { class: 'card form' },
-      h('h3', {}, closed ? 'Rouvrir' : 'Note / clôture'),
-      note,
-      h('div', { class: 'row-btns' },
-        closed ? h('button', { class: 'btn ghost', onclick: () => post(`/api/anomalies/${a.id}/note`, { text: note.value.trim(), status: 'ouverte' }, 'Rouverte') }, 'Rouvrir') : [
-          h('button', { class: 'btn ghost', onclick: () => note.value.trim() ? post(`/api/anomalies/${a.id}/note`, { text: note.value.trim() }, 'Note ajoutée') : toast('Note vide', 'err') }, 'Ajouter une note'),
-          h('button', { class: 'btn', onclick: () => note.value.trim() ? post(`/api/anomalies/${a.id}/note`, { text: note.value.trim(), status: 'clôturée' }, 'Anomalie clôturée') : toast('Décris ce qui a été fait pour clôturer.', 'err') }, 'Clôturer')])));
 }
 
 // ------------------------------------------------------------------ historique relevés + courbe

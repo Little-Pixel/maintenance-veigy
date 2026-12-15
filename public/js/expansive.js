@@ -2,11 +2,11 @@
 // L'appel part du navigateur (Expansive autorise les autres origines). Expansive ne renvoie pas le n° d'OT :
 // il arrive par e-mail au demandeur et se reporte ensuite dans le registre.
 import { h, toast, modal, api, state, emit } from './core.js';
-import { kv } from './store.js';
+import { kv, photos } from './store.js';
 
 function endpoint() {
   const u = state.settings?.expansive_form_url || '';
-  const m = u.match(/^(https:\/\/[^/]+)\/external\/work-order-form\/([^/]+)\/(\d+)/);
+  const m = u.match(/^(https?:\/\/[^/]+)\/external\/work-order-form\/([^/]+)\/(\d+)/);
   return m ? { base: `${m[1]}/api/work_order_form/external/${m[2]}`, site: m[3] } : null;
 }
 async function getJson(url) {
@@ -52,14 +52,16 @@ const PRIO_MAP = { haute: 'bc2', urgente: 'bc1 - critical', normale: 'bc3', bass
 
 export const expansiveAvailable = () => !!endpoint();
 
-export async function sendToExpansive(a) {
+// a = anomalie de l'appli (NOK, hors limites…) ; opts.direct = nouvel OT saisi directement (a.id absent).
+export async function sendToExpansive(a, opts = {}) {
   const ep = endpoint();
   if (!ep) return toast("Lien du formulaire Expansive non configuré (Admin › Réglages).", 'err');
   let L;
   try { L = await lists(ep); } catch { return toast("Expansive injoignable (réseau ?). Réessaie plus tard ou utilise le formulaire.", 'err'); }
   const text = `${a.zone} ${a.title} ${a.description} ${a.source}`;
   const summary = h('input', { type: 'text', value: a.title.slice(0, 150), maxlength: 190 });
-  const desc = h('textarea', { rows: 4, value: [a.description, a.zone ? `Zone : ${a.zone}` : '', `Signalé par ${a.created_name} le ${new Date(a.created_at).toLocaleString('fr-FR')} — appli maintenance Veigy (anomalie n°${a.id})`].filter(Boolean).join('\n') });
+  const desc = h('textarea', { rows: 4, placeholder: 'Ce qui ne va pas, où exactement, risque…', value: opts.direct ? '' : [a.description, a.zone ? `Zone : ${a.zone}` : '', `Signalé par ${a.created_name} le ${new Date(a.created_at).toLocaleString('fr-FR')} — appli maintenance Veigy`].filter(Boolean).join('\n') });
+  if (opts.direct) summary.placeholder = 'Ex. : fuite sous lavabo vestiaire hommes';
   const locId = guess(L.locs, text, LOC_HINTS, 'path') || L.locs.find((x) => norm(x.path).includes('general area'))?.id;
   const loc = h('select', {}, h('option', { value: '' }, '— Choisir l\'emplacement —'), L.locs.map((x) => h('option', { value: x.id, selected: x.id === locId }, x.path)));
   const typeId = guess(L.types, text, TYPE_HINTS, 'name') || L.types.find((x) => /buildings/i.test(x.name))?.id;
@@ -67,12 +69,19 @@ export async function sendToExpansive(a) {
   const pid = L.prios.find((x) => norm(x.name).startsWith(PRIO_MAP[a.priority] || 'bc3'))?.id;
   const prio = h('select', {}, L.prios.map((x) => h('option', { value: x.id, selected: x.id === pid }, x.name)));
   const withPhoto = h('input', { type: 'checkbox', checked: !!a.photo });
+  let localPhoto = null;
+  const photoBox = opts.direct && opts.photoField ? opts.photoField((id) => { localPhoto = id; }) : null;
+  if (opts.direct) { summary.addEventListener('change', () => {
+    const t = `${summary.value} ${desc.value}`;
+    const l = guess(L.locs, t, LOC_HINTS, 'path'); if (l) loc.value = l;
+    const ty = guess(L.types, t, TYPE_HINTS, 'name'); if (ty) type.value = ty;
+  }); }
   const email = state.settings?.expansive_email || '';
   const ok = await modal("Créer l'OT sur Expansive", h('div', { class: 'form' },
     h('label', {}, 'Résumé', summary), h('label', {}, 'Description', desc),
     h('label', {}, 'Emplacement (Veigy)', loc), h('label', {}, 'Type de demande', type), h('label', {}, 'Priorité Expansive', prio),
-    a.photo ? h('label', { class: 'check' }, withPhoto, ' Joindre la photo') : null,
-    h('p', { class: 'muted small' }, `Demandeur : ${state.me.name} — ${email}. Le n° d'OT arrive par e-mail sur cette adresse : reporte-le ensuite ici.`)),
+    a.photo ? h('label', { class: 'check' }, withPhoto, ' Joindre la photo') : null, photoBox,
+    h('p', { class: 'muted small' }, `Demandeur : ${state.me.name} — ${email}. Le n° d'OT se rattache tout seul quand Expansive est connecté (sinon il arrive par e-mail sur cette adresse).`)),
   [{ label: 'Annuler', class: 'ghost', value: false }, { label: "Envoyer l'OT", onclick: () => {
     if (!summary.value.trim()) { toast('Résumé obligatoire', 'err'); return false; }
     if (!loc.value) { toast("Choisis l'emplacement", 'err'); return false; }
@@ -89,7 +98,10 @@ export async function sendToExpansive(a) {
     fd.append('work_order_form_request_type_id', type.value);
     fd.append('summary', summary.value.trim());
     fd.append('description', desc.value.trim());
-    if (photo) {
+    if (photo && localPhoto) {
+      const p = await photos.get(localPhoto);
+      if (p?.blob) fd.append('files[0]', p.blob, 'photo.jpg');
+    } else if (photo && a.photo) {
       const blob = await fetch(`/api/photos/${a.photo}`, { credentials: 'same-origin' }).then((r) => (r.ok ? r.blob() : null)).catch(() => null);
       if (blob) fd.append('files[0]', blob, `photo-anomalie-${a.id}.jpg`);
     }
@@ -97,8 +109,9 @@ export async function sendToExpansive(a) {
   };
   let res, photoDropped = false;
   try {
-    res = await fetch(ep.base, { method: 'POST', body: await build(withPhoto.checked), headers: { Accept: 'application/json' } });
-    if (res.status === 422 && withPhoto.checked) {
+    const wantPhoto = withPhoto.checked || !!localPhoto;
+    res = await fetch(ep.base, { method: 'POST', body: await build(wantPhoto), headers: { Accept: 'application/json' } });
+    if (res.status === 422 && wantPhoto) {
       const msg = await res.text();
       if (/file/i.test(msg)) { photoDropped = true; res = await fetch(ep.base, { method: 'POST', body: await build(false), headers: { Accept: 'application/json' } }); }
       else throw new Error(msg);
@@ -110,7 +123,10 @@ export async function sendToExpansive(a) {
     return toast(m, 'err');
   }
   const L2 = (sel) => sel.options[sel.selectedIndex]?.text || '';
-  try { await api(`/api/anomalies/${a.id}/expansive`, { method: 'POST', body: { detail: `${L2(prio)} · ${L2(loc)} · ${L2(type)}${photoDropped ? ' (photo non acceptée)' : ''}` } }); } catch { /* l'OT est parti : on ne bloque pas */ }
+  try {
+    if (opts.direct) await api('/api/expansive/sent', { method: 'POST', body: { summary: summary.value.trim(), description: desc.value.trim(), zone: L2(loc) } });
+    else await api(`/api/anomalies/${a.id}/expansive`, { method: 'POST', body: { summary: summary.value.trim(), detail: `${L2(prio)} · ${L2(loc)} · ${L2(type)}${photoDropped ? ' (photo non acceptée)' : ''}` } });
+  } catch { /* l'OT est parti : on ne bloque pas */ }
   toast(photoDropped ? 'OT envoyé à Expansive (sans la photo)' : 'OT envoyé à Expansive ✓', 'ok');
   emit('route');
 }

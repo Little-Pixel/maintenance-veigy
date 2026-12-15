@@ -11,6 +11,7 @@ import { db, audit, seedIfEmpty, PHOTO_DIR, DATA_DIR } from './db.js';
 import { dayKey, periodKey, weekKey, mondayOf, addDays, parseDay, monthKey, SLOTS, pointSlots, slotAt } from '../public/js/period.js';
 import { exportXlsx } from './export.js';
 import { applyEcsPreset, applySemainierPreset, applyExpansiveDefaults } from './presets.js';
+import * as EX from './expansive.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8090);
@@ -336,7 +337,8 @@ app.post('/api/anomalies/:id/expansive', { preHandler: tech }, async (req) => {
   const a = db.prepare('SELECT * FROM anomalies WHERE id = ?').get(req.params.id);
   if (!a) fail(404, 'Introuvable');
   const detail = str(req.body?.detail, 400);
-  db.prepare("UPDATE anomalies SET expansive_sent_at = ?, expansive_sent_by = ?, treatment = 'ot', status = CASE WHEN status = 'ouverte' THEN 'en cours' ELSE status END WHERE id = ?").run(iso(), req.user.id, a.id);
+  db.prepare("UPDATE anomalies SET expansive_sent_at = ?, expansive_sent_by = ?, expansive_summary = ?, treatment = 'ot', status = CASE WHEN status = 'ouverte' THEN 'en cours' ELSE status END WHERE id = ?").run(iso(), req.user.id, str(req.body?.summary, 190), a.id);
+  setTimeout(() => EX.sync().catch(() => {}), 60000);
   db.prepare('INSERT INTO anomaly_notes (anomaly_id, user_id, text, status, at) VALUES (?,?,?,?,?)').run(a.id, req.user.id, `OT envoyé à Expansive depuis l'appli${detail ? ' — ' + detail : ''}. N° à reporter dès réception de l'e-mail de confirmation.`, null, iso());
   audit(req.user.id, 'OT Expansive envoyé', { id: a.id });
   return { ok: true };
@@ -347,6 +349,48 @@ app.post('/api/anomalies/:id/ot-number', { preHandler: tech }, async (req) => {
   const r = db.prepare("UPDATE anomalies SET ot_number = ?, treatment = 'ot' WHERE id = ?").run(n, req.params.id);
   if (!r.changes) fail(404, 'Introuvable');
   db.prepare('INSERT INTO anomaly_notes (anomaly_id, user_id, text, status, at) VALUES (?,?,?,?,?)').run(req.params.id, req.user.id, `N° d'OT Expansive : ${n}`, null, iso());
+  return { ok: true };
+});
+// OT créé depuis l'écran « Nouvel OT » (sans anomalie préalable) : trace locale pour le rapprochement du n°.
+app.post('/api/expansive/sent', { preHandler: tech }, async (req) => {
+  const summary = str(req.body?.summary, 190);
+  if (!summary) fail(400, 'Résumé manquant');
+  const u = crypto.randomUUID();
+  db.prepare(`INSERT INTO anomalies (uuid, title, description, zone, priority, source, created_by, created_at, treatment, status, expansive_sent_at, expansive_sent_by, expansive_summary)
+    VALUES (?,?,?,?,?, 'OT direct', ?, ?, 'ot', 'en cours', ?, ?, ?)`).run(u, summary, str(req.body?.description), str(req.body?.zone, 100), treatmentFields(req.body || {}).priority, req.user.id, iso(), iso(), req.user.id, summary);
+  setTimeout(() => EX.sync().catch(() => {}), 60000);
+  return { ok: true };
+});
+// ------------------------------------------------------------------ Expansive (lecture)
+app.get('/api/expansive', { preHandler: tech }, async () => {
+  const st = EX.state();
+  const pending = db.prepare(`SELECT a.*, u.name created_name, u.initials FROM anomalies a JOIN users u ON u.id = a.created_by
+    WHERE a.status <> 'clôturée' AND a.treatment <> 'fix' ORDER BY a.created_at DESC LIMIT 200`).all();
+  return { ...st, local: pending };
+});
+app.post('/api/expansive/login', { preHandler: tech }, async (req) => {
+  const u = str(req.body?.username, 200), p = String(req.body?.password ?? '');
+  if (!u || !p) fail(400, 'E-mail et mot de passe Expansive requis.');
+  try {
+    const r = await EX.login(u, p, req.user.id);
+    if (!r.otp_required) await EX.sync();
+    return { ok: true, ...r };
+  } catch (e) { fail(400, e.message); }
+});
+app.post('/api/expansive/otp', { preHandler: tech }, async (req) => {
+  try { await EX.otp(str(req.body?.otp, 12), req.user.id); await EX.sync(); return { ok: true }; } catch (e) { fail(400, e.message); }
+});
+app.post('/api/expansive/refresh', { preHandler: tech }, async () => {
+  const r = await EX.sync();
+  if (!r.ok && r.error) fail(400, r.error);
+  return { ok: true };
+});
+app.post('/api/expansive/logout', { preHandler: manager }, async (req) => { EX.logout(req.user.id); return { ok: true }; });
+app.post('/api/anomalies/:id/fixed', { preHandler: tech }, async (req) => {
+  const a = db.prepare('SELECT * FROM anomalies WHERE id = ?').get(req.params.id);
+  if (!a) fail(404, 'Introuvable');
+  applyTreatment(a.uuid, { treatment: 'fix' }, req.user.id, iso());
+  if (str(req.body?.note)) db.prepare('UPDATE anomalies SET closure_note = ? WHERE id = ?').run(str(req.body.note), a.id);
   return { ok: true };
 });
 app.post('/api/anomalies/:id/visa', { preHandler: manager }, async (req) => {
@@ -491,7 +535,13 @@ app.get('/api/dashboard', { preHandler: manager }, async () => {
     }
     weeks.push({ week: wk, start: ws, expected, done });
   }
-  return { status: st, ...cfg, daily, oor, pending, anomalies, oldest, weeks };
+  const ex = EX.state();
+  const exItems = ex.items.filter((w) => w.bucket !== 'réalisé');
+  const expansive = { connected: ex.connected, last_sync: ex.last_sync, origin: ex.origin,
+    attente: exItems.filter((w) => w.bucket === 'attente').length, en_cours: exItems.filter((w) => w.bucket === 'en cours').length,
+    done30: ex.items.filter((w) => w.bucket === 'réalisé').length, oldest: exItems.slice().sort((x, y) => String(x.created_at).localeCompare(String(y.created_at))).slice(0, 6),
+    to_send: db.prepare("SELECT COUNT(*) n FROM anomalies WHERE status <> 'clôturée' AND treatment <> 'fix' AND expansive_sent_at IS NULL AND ot_number = ''").get().n };
+  return { status: st, ...cfg, daily, oor, pending, anomalies, oldest, weeks, expansive };
 });
 
 // ------------------------------------------------------------------ exports Excel
