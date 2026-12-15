@@ -13,6 +13,7 @@ import { exportXlsx } from './export.js';
 import { applyEcsPreset, applySemainierPreset, applyExpansiveDefaults } from './presets.js';
 import * as EX from './expansive.js';
 import * as LB from './logbook.js';
+import * as JOBS from './jobs.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8090);
@@ -151,6 +152,10 @@ function settings() {
   const m = Object.fromEntries(db.prepare("SELECT k, v FROM meta WHERE k LIKE 'expansive_%'").all().map((r) => [r.k, r.v]));
   return { expansive_form_url: m.expansive_form_url || '', expansive_login_url: m.expansive_login_url || '', expansive_email: m.expansive_email || '' };
 }
+function eventsBetween(from, to) {
+  return db.prepare(`SELECT e.id, e.uuid, e.title, e.details, e.zone, e.start_day, e.end_day, e.start_time, e.end_time, e.created_by, e.created_at, u.name created_name, u.initials
+    FROM events e JOIN users u ON u.id = e.created_by WHERE e.cancelled_at IS NULL AND e.start_day <= ? AND e.end_day >= ? ORDER BY e.start_day, COALESCE(e.start_time, '00:00')`).all(to, from);
+}
 // Anomalie : traitement « See it, Fix it » (corrigé sur place) ou OT Expansive n°, priorité H / M / B.
 const PRIO_HMB = { H: 'haute', M: 'normale', B: 'basse' };
 function treatmentFields(a) {
@@ -173,7 +178,7 @@ function statusFor(d) {
   const day = dayKey(d), mon = mondayOf(d), week = weekKey(d), month = monthKey(d);
   const weekStart = dayKey(mon), weekEnd = dayKey(addDays(mon, 6));
   const monthStart = `${month}-01`, monthEnd = `${month}-31`;
-  const readings = db.prepare(`SELECT r.id, r.uuid, r.point_id, r.slot, r.value, r.out_of_range, r.taken_at, r.day, u.initials
+  const readings = db.prepare(`SELECT r.id, r.uuid, r.point_id, r.slot, r.photo, r.photo_check, r.comment, r.value, r.out_of_range, r.taken_at, r.day, u.initials
     FROM readings r JOIN users u ON u.id = r.user_id
     WHERE r.voided_by IS NULL AND r.day BETWEEN ? AND ? ORDER BY r.taken_at`).all(weekStart < monthStart ? weekStart : monthStart, weekEnd > monthEnd ? weekEnd : monthEnd);
   const runs = db.prepare(`SELECT r.id, r.uuid, r.checklist_id, r.period, r.done_at, r.nok_count, r.validated_at, u.initials
@@ -182,7 +187,8 @@ function statusFor(d) {
     FROM task_done t JOIN users u ON u.id = t.user_id LEFT JOIN users c ON c.id = t.check_by WHERE t.voided_by IS NULL AND t.day BETWEEN ? AND ? ORDER BY t.done_at`).all(weekStart, weekEnd);
   const infos = db.prepare('SELECT i.id, i.uuid, i.day, i.at, i.text, u.initials, u.name FROM day_infos i JOIN users u ON u.id = i.user_id WHERE i.day BETWEEN ? AND ? ORDER BY i.at').all(weekStart, weekEnd);
   const visas = db.prepare('SELECT v.kind, v.at, u.name FROM week_visas v JOIN users u ON u.id = v.user_id WHERE v.week = ?').all(week);
-  return { day, week, month, weekStart, readings, runs, tasks, infos, visas };
+  const events = eventsBetween(weekStart, weekEnd);
+  return { day, week, month, weekStart, readings, runs, tasks, infos, visas, events };
 }
 app.get('/api/status', { preHandler: tech }, async (req) => {
   const d = req.query.day ? parseDay(String(req.query.day)) : now();
@@ -190,8 +196,10 @@ app.get('/api/status', { preHandler: tech }, async (req) => {
 });
 
 // ------------------------------------------------------------------ synchronisation (idempotente par uuid)
-const insReading = db.prepare(`INSERT OR IGNORE INTO readings (uuid, point_id, value, min, max, out_of_range, comment, user_id, taken_at, day, slot)
-  VALUES (@uuid,@point_id,@value,@min,@max,@out_of_range,@comment,@user_id,@taken_at,@day,@slot)`);
+const insReading = db.prepare(`INSERT OR IGNORE INTO readings (uuid, point_id, value, min, max, out_of_range, comment, user_id, taken_at, day, slot, photo, photo_check)
+  VALUES (@uuid,@point_id,@value,@min,@max,@out_of_range,@comment,@user_id,@taken_at,@day,@slot,@photo,@photo_check)`);
+const insEvent = db.prepare(`INSERT OR IGNORE INTO events (uuid, title, details, zone, start_day, end_day, start_time, end_time, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+const insNote = db.prepare(`INSERT OR IGNORE INTO notes (uuid, text, important, pinned_until, photo, user_id, at) VALUES (?,?,?,?,?,?,?)`);
 const insAnomaly = db.prepare(`INSERT OR IGNORE INTO anomalies (uuid, title, description, zone, priority, source, source_ref, photo, created_by, created_at)
   VALUES (@uuid,@title,@description,@zone,@priority,@source,@source_ref,@photo,@created_by,@created_at)`);
 const insRun = db.prepare(`INSERT OR IGNORE INTO runs (uuid, checklist_id, period, user_id, started_at, done_at, comment, nok_count)
@@ -221,7 +229,7 @@ app.post('/api/sync', { preHandler: tech }, async (req) => {
         const t = clientTime(r.taken_at);
         const oor = (p.min !== null && value < p.min) || (p.max !== null && value > p.max) ? 1 : 0;
         const sl = pointSlots(p), slot = sl.includes(r.slot) ? r.slot : sl.length ? slotAt(t, sl) : '';
-        const res = insReading.run({ uuid: r.uuid, point_id: p.id, value, min: p.min, max: p.max, out_of_range: oor, comment: str(r.comment), user_id: uid, taken_at: iso(t), day: dayKey(t), slot });
+        const res = insReading.run({ uuid: r.uuid, point_id: p.id, value, min: p.min, max: p.max, out_of_range: oor, comment: str(r.comment), user_id: uid, taken_at: iso(t), day: dayKey(t), slot, photo: photoRef(r.photo), photo_check: r.photo_check ? 1 : 0 });
         if (res.changes && oor) {
           const lim = p.min !== null && value < p.min ? `min ${fr(p.min)} °C` : `max ${fr(p.max)} °C`;
           insAnomaly.run({ uuid: derivedUuid(r.uuid, 'a'), title: `${p.code} ${p.label} : ${fr(value)} °C (${lim})${slot ? ` · relevé du ${SLOTS[slot].label.toLowerCase()}` : ''}`, description: str(r.comment), zone: p.zone, priority: 'haute', source: 'température', source_ref: r.uuid, photo: photoRef(r.photo), created_by: uid, created_at: iso(t) });
@@ -283,6 +291,27 @@ app.post('/api/sync', { preHandler: tech }, async (req) => {
         insTaskDone.run(k.uuid, task.id, dayKey(t), uid, iso(t), str(k.ot, 200), str(k.comment, 500));
         accepted.push(k.uuid);
       } catch (e) { rejected.push({ uuid: k.uuid, error: e.message }); }
+    }
+    for (const e of (body.events || []).slice(0, 100)) {
+      try {
+        if (!uuidOk(e.uuid)) fail(400, 'uuid');
+        const title = str(e.title, 150), sd = str(e.start_day, 10), ed = str(e.end_day, 10) || sd;
+        if (!title) fail(400, 'Titre manquant');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(sd) || !/^\d{4}-\d{2}-\d{2}$/.test(ed) || ed < sd) fail(400, 'Dates invalides');
+        const tm = (x) => (/^\d{2}:\d{2}$/.test(x || '') ? x : null);
+        insEvent.run(e.uuid, title, str(e.details, 1000), str(e.zone, 100), sd, ed, tm(e.start_time), tm(e.end_time), uid, iso());
+        accepted.push(e.uuid);
+      } catch (err) { rejected.push({ uuid: e.uuid, error: err.message }); }
+    }
+    for (const n of (body.notes || []).slice(0, 100)) {
+      try {
+        if (!uuidOk(n.uuid)) fail(400, 'uuid');
+        if (!str(n.text)) fail(400, 'Texte vide');
+        const pin = /^\d{4}-\d{2}-\d{2}$/.test(n.pinned_until || '') ? n.pinned_until : null;
+        const r = insNote.run(n.uuid, str(n.text, 3000), n.important ? 1 : 0, pin, photoRef(n.photo), uid, iso(clientTime(n.at)));
+        if (r.changes) db.prepare('INSERT OR IGNORE INTO note_reads (note_id, user_id, at) VALUES (?,?,?)').run(r.lastInsertRowid, uid, iso());
+        accepted.push(n.uuid);
+      } catch (err) { rejected.push({ uuid: n.uuid, error: err.message }); }
     }
     for (const n of (body.infos || []).slice(0, 100)) {
       try {
@@ -397,6 +426,44 @@ app.post('/api/anomalies/:id/fixed', { preHandler: tech }, async (req) => {
 app.post('/api/anomalies/:id/visa', { preHandler: manager }, async (req) => {
   const r = db.prepare('UPDATE anomalies SET mod_visa_by = ?, mod_visa_at = ? WHERE id = ? AND mod_visa_at IS NULL').run(req.user.id, iso(), req.params.id);
   if (!r.changes) fail(404, 'Déjà visée ou introuvable');
+  return { ok: true };
+});
+
+// ------------------------------------------------------------------ calendrier
+app.get('/api/events', { preHandler: tech }, async (req) => {
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(req.query.from || '') ? req.query.from : dayKey(addDays(now(), -31));
+  const to = /^\d{4}-\d{2}-\d{2}$/.test(req.query.to || '') ? req.query.to : dayKey(addDays(now(), 62));
+  const tasks = db.prepare(`SELECT day, COUNT(*) n FROM task_done WHERE voided_by IS NULL AND day BETWEEN ? AND ? GROUP BY day`).all(from, to);
+  return { events: eventsBetween(from, to), tasksDone: Object.fromEntries(tasks.map((t) => [t.day, t.n])) };
+});
+app.post('/api/events/:id/cancel', { preHandler: tech }, async (req) => {
+  const e = db.prepare('SELECT * FROM events WHERE id = ? AND cancelled_at IS NULL').get(req.params.id);
+  if (!e) fail(404, 'Introuvable');
+  if (e.created_by !== req.user.id && ROLE_RANK[req.user.role] < 2) fail(403, "Seul l'auteur ou un manager peut annuler.");
+  db.prepare('UPDATE events SET cancelled_by = ?, cancelled_at = ? WHERE id = ?').run(req.user.id, iso(), e.id);
+  audit(req.user.id, 'intervention annulée', { id: e.id, title: e.title });
+  return { ok: true };
+});
+// ------------------------------------------------------------------ transmissions
+app.get('/api/notes', { preHandler: tech }, async (req) => {
+  const since = dayKey(addDays(now(), -30));
+  const rows = db.prepare(`SELECT n.*, u.name user_name, u.initials, (SELECT at FROM note_reads r WHERE r.note_id = n.id AND r.user_id = ?) read_at
+    FROM notes n JOIN users u ON u.id = n.user_id WHERE n.deleted_at IS NULL AND (substr(n.at,1,10) >= ? OR n.pinned_until >= ?) ORDER BY n.at DESC LIMIT 300`).all(req.user.id, since, dayKey());
+  const readers = db.prepare('SELECT r.note_id, u.initials FROM note_reads r JOIN users u ON u.id = r.user_id WHERE r.note_id IN (SELECT id FROM notes WHERE substr(at,1,10) >= ?)').all(since);
+  for (const n of rows) n.readers = readers.filter((r) => r.note_id === n.id).map((r) => r.initials);
+  return rows;
+});
+app.post('/api/notes/read', { preHandler: tech }, async (req) => {
+  const ids = (req.body?.ids || []).map(Number).filter(Boolean).slice(0, 300);
+  const st = db.prepare('INSERT OR IGNORE INTO note_reads (note_id, user_id, at) VALUES (?,?,?)');
+  db.transaction(() => { for (const id of ids) st.run(id, req.user.id, iso()); })();
+  return { ok: true };
+});
+app.post('/api/notes/:id/delete', { preHandler: tech }, async (req) => {
+  const n = db.prepare('SELECT * FROM notes WHERE id = ? AND deleted_at IS NULL').get(req.params.id);
+  if (!n) fail(404, 'Introuvable');
+  if (n.user_id !== req.user.id && ROLE_RANK[req.user.role] < 2) fail(403, "Seul l'auteur ou un manager peut retirer une transmission.");
+  db.prepare('UPDATE notes SET deleted_by = ?, deleted_at = ? WHERE id = ?').run(req.user.id, iso(), n.id);
   return { ok: true };
 });
 
@@ -701,6 +768,24 @@ app.post('/api/admin/checklists', { preHandler: admin }, async (req) => {
   audit(req.user.id, 'liste enregistrée', { id, name: row.name });
   return { ok: true, id };
 });
+app.get('/api/admin/mail', { preHandler: admin }, async () => ({ settings: JOBS.mailSettings(), log: db.prepare('SELECT * FROM mail_log ORDER BY id DESC LIMIT 30').all() }));
+app.post('/api/admin/mail', { preHandler: admin }, async (req) => {
+  const b = req.body || {};
+  if (b.photo_retention_days !== undefined) { const d = Number(b.photo_retention_days); if (!(d >= 1 && d <= 3650)) fail(400, 'Durée de conservation invalide.'); }
+  JOBS.saveMailSettings(b);
+  audit(req.user.id, 'réglages e-mail modifiés');
+  return { ok: true };
+});
+app.post('/api/admin/mail/test', { preHandler: admin }, async (req) => {
+  try { await JOBS.sendMail({ kind: 'test', subject: "Test d'envoi — appli maintenance Veigy", html: `<p>Ceci est un e-mail de test envoyé par ${req.user.name} depuis l'appli maintenance.</p>` }); return { ok: true }; }
+  catch (e) { fail(400, e.message); }
+});
+app.post('/api/admin/mail/monthly', { preHandler: admin }, async (req) => {
+  const month = /^\d{4}-\d{2}$/.test(String(req.body?.month)) ? req.body.month : null;
+  if (!month) fail(400, 'Mois invalide');
+  try { await JOBS.sendMonthly(month, 'carnet-manuel'); return { ok: true }; } catch (e) { fail(400, e.message); }
+});
+app.post('/api/admin/photos/purge', { preHandler: admin }, async () => ({ ok: true, deleted: JOBS.purgePhotos() }));
 app.get('/api/admin/audit', { preHandler: admin }, async () =>
   db.prepare('SELECT a.*, u.name FROM audit a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 300').all());
 

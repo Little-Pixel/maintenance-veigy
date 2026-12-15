@@ -362,7 +362,8 @@ async function adminSettings() {
       const fd = new FormData(); fd.append('file', file.files[0]);
       try { const r = await api('/api/admin/logbook-template', { method: 'POST', form: fd }); toast(`Modèle ${r.year} enregistré`, 'ok'); emit('route'); } catch (e) { toast(e.message, 'err'); }
     } }, 'Déposer le modèle'));
-  return h('div', {}, tpl, h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Expansive (OT)'),
+  const mail = await mailSettingsCard();
+  return h('div', {}, tpl, mail, h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Expansive (OT)'),
     h('label', {}, 'Lien du formulaire de création d\'OT (sans connexion)', form),
     h('label', {}, 'Lien de connexion pour le suivi', login),
     h('label', {}, "E-mail du demandeur pour les OT envoyés depuis l'appli (reçoit les n° d'OT)", email),
@@ -370,6 +371,37 @@ async function adminSettings() {
     h('button', { class: 'btn', onclick: async () => {
       try { await api('/api/admin/settings', { method: 'POST', body: { expansive_form_url: form.value.trim(), expansive_login_url: login.value.trim(), expansive_email: email.value.trim() } }); toast('Réglages enregistrés', 'ok'); emit('config'); } catch (e) { toast(e.message, 'err'); }
     } }, 'Enregistrer')));
+}
+async function mailSettingsCard() {
+  const { settings: m, log } = await api('/api/admin/mail');
+  const f = {
+    smtp_host: h('input', { value: m.smtp_host, placeholder: 'ex. smtp-relay.brevo.com / smtp.office365.com' }),
+    smtp_port: h('input', { value: m.smtp_port || '587', inputmode: 'numeric', style: { width: '6em' } }),
+    smtp_user: h('input', { value: m.smtp_user, autocomplete: 'off' }),
+    smtp_pass: h('input', { type: 'password', autocomplete: 'new-password', placeholder: m.has_pass ? '•••••••• (inchangé si vide)' : '' }),
+    mail_from: h('input', { value: m.mail_from, placeholder: 'Maintenance Veigy <adresse@…>' }),
+    mail_to: h('input', { value: m.mail_to, placeholder: 'toi@davidlloyd.fr, autre@…' }),
+    photo_retention_days: h('input', { type: 'number', min: 1, value: m.photo_retention_days, style: { width: '6em' } }),
+  };
+  const logbook = h('input', { type: 'checkbox', checked: m.mail_monthly_logbook !== '0' }), registre = h('input', { type: 'checkbox', checked: m.mail_monthly_registre === '1' });
+  const prev = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1);
+  const month = h('input', { type: 'month', value: `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}` });
+  const save = async () => api('/api/admin/mail', { method: 'POST', body: { ...Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value.trim()])), mail_monthly_logbook: logbook.checked ? '1' : '0', mail_monthly_registre: registre.checked ? '1' : '0' } });
+  const act = (label, fn, cls = 'ghost') => h('button', { class: `btn small ${cls}`, onclick: async (e) => { e.target.disabled = true; try { await fn(); } catch (err) { toast(err.message, 'err'); } finally { e.target.disabled = false; } } }, label);
+  return h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'E-mail et envois automatiques'),
+    h('p', { class: 'muted small' }, "Le 1er de chaque mois à 6 h, le carnet ECS du mois précédent part aux destinataires. Il faut un compte d'envoi (SMTP) : Office 365 du club si l'IT l'autorise, ou un service gratuit comme Brevo."),
+    h('div', { class: 'row' }, h('label', { class: 'grow' }, 'Serveur SMTP', f.smtp_host), h('label', {}, 'Port', f.smtp_port)),
+    h('div', { class: 'row' }, h('label', {}, 'Identifiant SMTP', f.smtp_user), h('label', {}, 'Mot de passe SMTP', f.smtp_pass)),
+    h('label', {}, 'Expéditeur', f.mail_from), h('label', {}, 'Destinataires (séparés par des virgules)', f.mail_to),
+    h('div', { class: 'label' }, 'Envoi du 1er du mois', h('label', { class: 'check' }, logbook, ' Carnet ECS du mois (3 feuilles A3)'), h('label', { class: 'check' }, registre, ' Registre complet du mois (relevés, rondes, semainier, OT)')),
+    h('label', {}, 'Conservation des photos (jours)', f.photo_retention_days),
+    h('div', { class: 'row-btns' },
+      act('Enregistrer', async () => { await save(); f.smtp_pass.value = ''; toast('Réglages enregistrés', 'ok'); }, ''),
+      act('Envoyer un e-mail de test', async () => { await save(); await api('/api/admin/mail/test', { method: 'POST', body: {} }); toast('E-mail de test envoyé', 'ok'); emit('route'); })),
+    h('div', { class: 'row' }, h('label', {}, 'Envoyer maintenant le carnet de', month),
+      act('Envoyer', async () => { await save(); await api('/api/admin/mail/monthly', { method: 'POST', body: { month: month.value } }); toast('Carnet envoyé', 'ok'); emit('route'); })),
+    log.length ? h('details', {}, h('summary', {}, `Historique des envois (${log.length})`),
+      log.map((l) => h('div', { class: 'line small' }, h('b', { class: l.ok ? 'good-txt' : 'bad-txt' }, l.ok ? '✓' : '✗'), ` ${fmtDateTime(l.at)} · ${l.kind}${l.ref ? ' ' + l.ref : ''} · ${l.recipients} · ${l.detail}`))) : null);
 }
 async function adminAudit() {
   const rows = await api('/api/admin/audit');

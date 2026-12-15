@@ -4,6 +4,7 @@ import * as T from './views-terrain.js';
 import * as P from './views-pilotage.js';
 import * as S from './views-semainier.js';
 import * as O from './views-ot.js';
+import * as N from './views-notes.js';
 
 const app = $('#app');
 
@@ -47,8 +48,9 @@ const NAV = [
   ['#/', '🏠', 'Accueil', () => true],
   ['#/releves', '🌡️', 'Relevés', () => true],
   ['#/semainier', '📋', 'Semainier', () => true],
-  ['#/rondes', '✅', 'Rondes', () => true],
+  ['#/notes', '📣', 'Transmis.', () => true],
   ['#/anomalies', '🔧', 'OT', () => true],
+  ['#/rondes', '✅', 'Rondes', () => true, 'desk'],
   ['#/pilotage', '📊', 'Pilotage', isManager, 'desk'],
   ['#/admin', '⚙️', 'Admin', isAdmin, 'desk'],
   ['#/compte', '👤', 'Compte', () => true],
@@ -62,7 +64,13 @@ function shell() {
     syncBtn.title = state.syncError || '';
   };
   on('sync', updSync); on('change', updSync); updSync();
-  const nav = h('nav', { class: 'nav' }, NAV.filter((n) => n[3]()).map(([href, ico, label, cls]) => h('a', { href, 'data-href': href, class: cls || '' }, h('span', {}, ico), h('small', {}, label))));
+  const nav = h('nav', { class: 'nav' }, NAV.filter((n) => n[3]()).map(([href, ico, label, , cls]) => h('a', { href, 'data-href': href, class: cls || '' }, h('span', {}, ico), h('small', {}, label))));
+  const badge = () => {
+    const n = (state.notes || []).filter((x) => !x.read_at).length;
+    const a = nav.querySelector('a[data-href="#/notes"] span');
+    if (a) a.dataset.badge = n ? String(n) : '';
+  };
+  on('notes', badge);
   app.replaceChildren(h('header', { class: 'top' }, h('a', { class: 'logo', href: '#/' }, h('img', { src: '/icons/icon-192.png', alt: '' }), 'Maintenance'), syncBtn), h('main', { id: 'main' }), nav);
 }
 
@@ -82,11 +90,12 @@ async function route() {
   let view;
   try {
     const [a, b] = seg;
-    if (!a) view = T.viewHome();
-    else if (a === 'releves') view = b ? T.viewReading(b, params) : T.viewPoints(params);
+    if (!a) view = await T.viewHome();
+    else if (a === 'notes') view = await N.viewNotes();
+    else if (a === 'releves') view = b ? await T.viewReading(b, params) : T.viewPoints(params);
     else if (a === 'historique') view = await T.viewHistory(params);
     else if (a === 'rondes') view = b ? await T.viewRun(b, params) : T.viewChecklists();
-    else if (a === 'semainier') view = b === 'semaine' ? await S.viewWeekGrid(params) : await S.viewDay(params);
+    else if (a === 'semainier') view = b === 'semaine' ? await S.viewWeekGrid(params) : b === 'calendrier' ? await S.viewCalendar(params) : await S.viewDay(params);
     else if (a === 'anomalies') view = await O.viewOT(params);
     else if (a === 'pilotage' && isManager()) view = b === 'validation' ? await P.viewValidation(params) : b === 'ronde' ? await P.viewRunDetail(seg[2]) : b === 'export' ? await P.viewExport() : await P.viewDashboard();
     else if (a === 'admin' && isAdmin()) view = await P.viewAdmin(params);
@@ -104,7 +113,7 @@ async function route() {
   window.scrollTo(0, keepScroll ? y : 0);
 }
 // Les écrans « liste » se mettent à jour quand une synchro aboutit ; pas les formulaires en cours de saisie.
-const LIVE = /^#?\/?(releves|rondes|semainier|anomalies)?\/?(\?.*)?$/;
+const LIVE = /^#?\/?(releves|rondes|semainier|anomalies|notes)?\/?(\?.*)?$/;
 on('route', route);
 on('change', () => { if (LIVE.test(location.hash || '#/') && !document.activeElement?.matches('input,textarea,select')) route(); });
 on('auth', () => loginScreen('Session expirée, reconnecte-toi.'));
@@ -118,6 +127,7 @@ async function start() {
   shell();
   route();
   sync();
+  N.loadNotes().then(() => emit('notes')).catch(() => {});
 }
 window.addEventListener('hashchange', route);
 window.addEventListener('online', () => { state.online = true; sync(); });

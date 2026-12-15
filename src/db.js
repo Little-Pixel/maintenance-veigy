@@ -158,6 +158,54 @@ for (const [c, def] of [['treatment', "TEXT NOT NULL DEFAULT ''"], ['ot_number',
 for (const [c, def] of [['treatment', "TEXT NOT NULL DEFAULT ''"], ['ot_number', "TEXT NOT NULL DEFAULT ''"], ['priority', "TEXT NOT NULL DEFAULT ''"]]) {
   if (!cols('run_answers').includes(c)) db.exec(`ALTER TABLE run_answers ADD COLUMN ${c} ${def}`);
 }
+if (!cols('readings').includes('photo')) db.exec('ALTER TABLE readings ADD COLUMN photo TEXT');
+if (!cols('readings').includes('photo_check')) db.exec('ALTER TABLE readings ADD COLUMN photo_check INTEGER NOT NULL DEFAULT 0');
+// Calendrier (interventions prestataires, infos à venir) et transmissions entre agents
+db.exec(`
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY,
+  uuid TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '',
+  zone TEXT NOT NULL DEFAULT '',
+  start_day TEXT NOT NULL,
+  end_day TEXT NOT NULL,
+  start_time TEXT,
+  end_time TEXT,
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  cancelled_by INTEGER REFERENCES users(id),
+  cancelled_at TEXT
+);
+CREATE INDEX IF NOT EXISTS events_days ON events(start_day, end_day);
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY,
+  uuid TEXT NOT NULL UNIQUE,
+  text TEXT NOT NULL,
+  important INTEGER NOT NULL DEFAULT 0,
+  pinned_until TEXT,
+  photo TEXT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  at TEXT NOT NULL,
+  deleted_by INTEGER REFERENCES users(id),
+  deleted_at TEXT
+);
+CREATE TABLE IF NOT EXISTS note_reads (
+  note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  at TEXT NOT NULL,
+  PRIMARY KEY (note_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS mail_log (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  ref TEXT NOT NULL DEFAULT '',
+  recipients TEXT NOT NULL,
+  ok INTEGER NOT NULL,
+  detail TEXT NOT NULL DEFAULT ''
+);
+`);
 // Semainier : tâches planifiées par jour de semaine, cochées avec initiales + heure.
 db.exec(`
 CREATE TABLE IF NOT EXISTS week_tasks (

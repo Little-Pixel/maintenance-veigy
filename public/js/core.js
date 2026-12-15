@@ -117,7 +117,7 @@ export async function sync() {
       await photos.markUploaded(p.uuid);
     }
     const q = await outbox.all();
-    const body = { readings: q.filter((x) => x.kind === 'reading'), runs: q.filter((x) => x.kind === 'run'), anomalies: q.filter((x) => x.kind === 'anomaly'), tasks: q.filter((x) => x.kind === 'task'), infos: q.filter((x) => x.kind === 'info') };
+    const body = { readings: q.filter((x) => x.kind === 'reading'), runs: q.filter((x) => x.kind === 'run'), anomalies: q.filter((x) => x.kind === 'anomaly'), tasks: q.filter((x) => x.kind === 'task'), infos: q.filter((x) => x.kind === 'info'), events: q.filter((x) => x.kind === 'event'), notes: q.filter((x) => x.kind === 'note') };
     const r = await api('/api/sync', { method: 'POST', body });
     await outbox.remove(r.accepted);
     for (const rej of r.rejected) {
@@ -222,6 +222,18 @@ export function semainierSummary(now = new Date()) {
     out.push({ section: sec, label: info.label, n, total: list.length, state: st });
   }
   return out;
+}
+
+// ------------------------------------------------------------------ calendrier
+export const eventOn = (e, dk) => e.start_day <= dk && e.end_day >= dk;
+export function eventsForDay(dk, list = state.status?.events || []) {
+  const local = state.queue.filter((q) => q.kind === 'event').map((q) => ({ ...q, pending: true, initials: state.me.initials }));
+  return [...list, ...local].filter((e) => eventOn(e, dk)).sort((a, b) => (a.start_time || '00:00').localeCompare(b.start_time || '00:00'));
+}
+export function eventTime(e, dk) {
+  if (!e.start_time) return e.start_day === e.end_day ? 'Journée' : `Journée (${e.start_day === dk ? 'début' : e.end_day === dk ? 'fin' : 'suite'})`;
+  if (e.start_day !== e.end_day) return dk === e.start_day ? `dès ${e.start_time.replace(':', 'h')}` : dk === e.end_day ? `jusqu'à ${(e.end_time || '21:30').replace(':', 'h')}` : 'Journée';
+  return `${e.start_time.replace(':', 'h')}${e.end_time ? '–' + e.end_time.replace(':', 'h') : ''}`;
 }
 
 export function todo(now = new Date()) {

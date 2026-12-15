@@ -1,4 +1,4 @@
-import { h, $, toast, modal, api, state, enqueue, sync, emit, pointDone, pointStatus, checklistDone, todo, fmtTime, fmtDate, fmtDateTime, fmtDayLong, fmtNum, parseNum, limitsText, outOfRange, isManager, semainierSummary } from './core.js';
+import { h, $, toast, modal, api, state, enqueue, sync, emit, pointDone, pointStatus, checklistDone, todo, fmtTime, fmtDate, fmtDateTime, fmtDayLong, fmtNum, parseNum, limitsText, outOfRange, isManager, semainierSummary, eventsForDay, eventTime } from './core.js';
 import { kv, photos, uuid, shrinkImage } from './store.js';
 import { FREQ_LABEL, DAYS, dueDay, dayKey, mondayOf, addDays, parseDay, periodKey, taskState, SLOTS, pointSlots, slotAt } from './period.js';
 
@@ -63,7 +63,11 @@ export function treatmentField(a, onChange = () => {}) {
 }
 
 // ------------------------------------------------------------------ accueil
-export function viewHome() {
+export async function viewHome() {
+  const { loadNotes, unread, markRead, noteCard } = await import('./views-notes.js');
+  const notes = await loadNotes();
+  const toRead = unread(notes), pinnedN = notes.filter((n) => n.read_at && n.pinned_until && n.pinned_until >= dayKey(new Date()));
+  const evToday = eventsForDay(dayKey(new Date()));
   const now = new Date(), all = todo(now);
   // Les points à créneaux (matin / midi / soir) sont regroupés en une ligne « tournée » par créneau.
   const slotted = all.filter((i) => i.type === 'point' && i.slots?.length);
@@ -109,6 +113,10 @@ export function viewHome() {
   const late = open.filter((i) => i.state === 'late').length;
   return h('div', { class: 'view' },
     h('div', { class: 'hello' }, h('h2', {}, `Bonjour ${state.me.name.split(' ')[0]}`), h('p', { class: 'muted cap' }, fmtDayLong(now))),
+    toRead.length ? h('section', { class: 'card notes-home' }, h('h3', {}, `📣 Transmissions à lire (${toRead.length})`), toRead.slice(0, 5).map((n) => noteCard(n, { compact: true })),
+      h('div', { class: 'row-btns' }, h('button', { class: 'btn small', onclick: async () => { await markRead(notes); emit('route'); } }, "✔ J'ai lu"), h('a', { class: 'btn small ghost', href: '#/notes' }, 'Toutes les transmissions'))) : null,
+    pinnedN.length ? h('section', {}, h('h3', {}, '📌 À retenir'), pinnedN.map((n) => noteCard(n, { compact: true }))) : null,
+    evToday.length ? h('section', { class: 'card ev-card' }, h('h3', {}, "📅 Interventions aujourd'hui"), evToday.map((e) => h('a', { class: 'ev-chip', href: '#/semainier' }, h('b', {}, eventTime(e, dayKey(new Date()))), ' ', e.title, e.zone ? ` · ${e.zone}` : ''))) : null,
     h('div', { class: 'stats' },
       h('div', { class: 'stat' }, h('b', {}, open.length), h('span', {}, 'à faire')),
       h('div', { class: `stat ${late ? 'bad' : ''}` }, h('b', {}, late), h('span', {}, 'en retard')),
@@ -170,7 +178,7 @@ export function viewPoints(params = new URLSearchParams()) {
     h('p', { class: 'muted center' }, h('a', { href: '#/historique' }, 'Voir l\'historique des relevés')));
 }
 
-export function viewReading(id, params) {
+export async function viewReading(id, params) {
   const p = state.points.find((x) => x.id === Number(id));
   if (!p) return h('div', { class: 'view' }, h('p', {}, 'Point introuvable.'));
   const tour = params.get('tournee') === '1';
@@ -180,6 +188,18 @@ export function viewReading(id, params) {
   const notDone = (x) => (pointSlots(x).length ? pointSlots(x).includes(slot) && !pointDone(x, new Date(), slot) : !pointDone(x) && taskState(x, null) !== 'upcoming');
   const q = (x) => `?tournee=1${slot ? `&c=${slot}` : ''}`;
   let photo = null;
+  // Contrôle photo aléatoire : un point de la tournée, tiré au sort au début de chaque créneau (preuve en cas de contre-visite).
+  let photoCheck = false;
+  if (slot && !last) {
+    const key = `photo-check-${dayKey(new Date())}-${slot}`;
+    let chosen = await kv.get(key);
+    if (!chosen) {
+      const cands = state.points.filter((x) => pointSlots(x).includes(slot) && !pointDone(x, new Date(), slot));
+      chosen = cands.length ? cands[Math.floor(Math.random() * cands.length)].id : -1;
+      await kv.set(key, chosen);
+    }
+    photoCheck = chosen === p.id;
+  }
   const input = h('input', { class: 'big-num', type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: '--,-', 'aria-label': 'Température en °C' });
   const verdict = h('div', { class: 'verdict' });
   const comment = h('textarea', { rows: 2, placeholder: 'Commentaire (obligatoire si hors limites)' });
@@ -198,8 +218,9 @@ export function viewReading(id, params) {
     const v = parseNum(input.value);
     if (v === null || v < -50 || v > 120) return toast('Valeur invalide', 'err');
     if (outOfRange(p, v) && !comment.value.trim()) { comment.focus(); return toast('Ajoute un commentaire : valeur hors limites.', 'err'); }
+    if (photoCheck && !photo) return toast("Contrôle photo : prends la photo de l'afficheur avant d'enregistrer.", 'err');
     save.disabled = true;
-    await enqueue({ kind: 'reading', uuid: uuid(), point_id: p.id, slot, value: v, comment: comment.value.trim(), taken_at: new Date().toISOString(), photo });
+    await enqueue({ kind: 'reading', uuid: uuid(), point_id: p.id, slot, value: v, comment: comment.value.trim(), taken_at: new Date().toISOString(), photo, photo_check: photoCheck ? 1 : 0 });
     toast(`${p.code} : ${fmtNum(v)} °C enregistré`, 'ok');
     if (tour) {
       const idx = state.points.indexOf(p);
@@ -224,7 +245,9 @@ export function viewReading(id, params) {
       last ? h('p', { class: 'muted' }, `Déjà relevé ${slot ? `ce ${SLOTS[slot].label.toLowerCase()}` : 'sur la période'} : ${fmtNum(last.value)} °C par ${last.initials} à ${fmtTime(last.taken_at)}. Un nouveau relevé s'ajoutera à l'historique.`) : null,
       h('label', { class: 'num-wrap' }, input, h('span', {}, '°C')),
       verdict, comment,
-      photoField((id) => { photo = id; }),
+      photoCheck ? h('div', { class: 'photo-check' }, h('b', {}, '📷 Contrôle photo aléatoire'),
+        h('p', {}, "Ce point a été tiré au sort pour cette tournée : photographie l'afficheur, la valeur doit être lisible. La photo sert de preuve en cas de contre-visite."),
+        photoField((id) => { photo = id; }, "Photographier l'afficheur")) : photoField((id) => { photo = id; }),
       save,
       tour ? h('button', { class: 'btn ghost', onclick: () => {
         const idx = state.points.indexOf(p);
@@ -362,9 +385,10 @@ export async function viewHistory(params) {
     h('div', { class: 'filters' }, sel, per),
     p ? chart(valid, p, from) : null,
     h('table', { class: 'table' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Date'), h('th', {}, 'Créneau'), h('th', {}, 'Valeur'), h('th', {}, 'Par'), h('th', {}, 'Commentaire'), isManager() ? h('th', {}) : null)),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Date'), h('th', {}, 'Créneau'), h('th', {}, 'Valeur'), h('th', {}, '📷'), h('th', {}, 'Par'), h('th', {}, 'Commentaire'), isManager() ? h('th', {}) : null)),
       h('tbody', {}, rows.map((r) => h('tr', { class: `${r.out_of_range ? 'bad' : ''} ${r.voided_by ? 'voided' : ''}` },
-        h('td', {}, fmtDateTime(r.taken_at)), h('td', {}, SLOTS[r.slot]?.label || ''), h('td', {}, `${fmtNum(r.value)} °C`), h('td', {}, r.initials),
+        h('td', {}, fmtDateTime(r.taken_at)), h('td', {}, SLOTS[r.slot]?.label || ''), h('td', {}, `${fmtNum(r.value)} °C`),
+        h('td', {}, r.photo ? h('a', { href: `/api/photos/${r.photo}`, target: '_blank', title: r.photo_check ? 'Contrôle photo' : 'Photo' }, r.photo_check ? '📷✔' : '📷') : r.photo_check ? h('small', { class: 'muted' }, 'purgée') : ''), h('td', {}, r.initials),
         h('td', {}, r.comment, r.voided_by ? h('small', { class: 'muted' }, ` Annulé par ${r.voided_name} : ${r.voided_reason}`) : ''),
         isManager() ? h('td', {}, r.voided_by ? '' : h('button', { class: 'link', onclick: async () => {
           const inp = h('input', { type: 'text', placeholder: 'Motif (ex. erreur de saisie)' });
@@ -375,7 +399,7 @@ export async function viewHistory(params) {
             } }]);
           if (ok) emit('route');
         } }, 'Annuler')) : null))),
-      !rows.length ? h('tbody', {}, h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'Aucun relevé sur la période.'))) : null));
+      !rows.length ? h('tbody', {}, h('tr', {}, h('td', { colspan: 7, class: 'empty' }, 'Aucun relevé sur la période.'))) : null));
 }
 function chart(rows, p, from) {
   const narrow = window.innerWidth < 600, W = narrow ? 360 : 640, H = narrow ? 220 : 200, L = 30, R = 8, T = 10, B = 22;
