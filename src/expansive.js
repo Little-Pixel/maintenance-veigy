@@ -144,10 +144,14 @@ export function sync() {
     } catch (e) {
       setMeta('expansive_sync_error', e.message);
       if (e.auth) setMeta('expansive_session', '');
-      return { ok: false, error: e.message };
-    } finally { syncing = null; }
+      return { ok: false, error: e.message || 'Erreur de synchronisation' };
+    }
   })();
-  return syncing;
+  // Attention : si la fonction rend la main sans attendre (pas de session), un finally interne
+  // s'exécuterait avant l'affectation et laisserait « syncing » bloqué. On libère donc ici.
+  const p = syncing;
+  p.finally(() => { if (syncing === p) syncing = null; });
+  return p;
 }
 export function state() {
   const s = JSON.parse(meta('expansive_session') || 'null');
