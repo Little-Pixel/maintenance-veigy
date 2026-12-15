@@ -206,6 +206,36 @@ CREATE TABLE IF NOT EXISTS mail_log (
   detail TEXT NOT NULL DEFAULT ''
 );
 `);
+// Registre des fuites (positionnées sur les plans du club) et interventions
+db.exec(`
+CREATE TABLE IF NOT EXISTS leaks (
+  id INTEGER PRIMARY KEY,
+  uuid TEXT NOT NULL UNIQUE,
+  level TEXT NOT NULL CHECK (level IN ('rdc','etage')),
+  x REAL NOT NULL, y REAL NOT NULL,
+  title TEXT NOT NULL,
+  zone TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  important INTEGER NOT NULL DEFAULT 0,
+  photo TEXT,
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  deleted_by INTEGER REFERENCES users(id),
+  deleted_at TEXT
+);
+CREATE TABLE IF NOT EXISTS leak_interventions (
+  id INTEGER PRIMARY KEY,
+  uuid TEXT NOT NULL UNIQUE,
+  leak_id INTEGER NOT NULL REFERENCES leaks(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  at TEXT NOT NULL,
+  important INTEGER NOT NULL DEFAULT 0,
+  action TEXT NOT NULL DEFAULT '',
+  resolved INTEGER NOT NULL DEFAULT 0,
+  photo TEXT
+);
+CREATE INDEX IF NOT EXISTS leak_int_leak ON leak_interventions(leak_id, at);
+`);
 // Semainier : tâches planifiées par jour de semaine, cochées avec initiales + heure.
 db.exec(`
 CREATE TABLE IF NOT EXISTS week_tasks (

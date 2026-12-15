@@ -60,7 +60,7 @@ export async function sendToExpansive(a, opts = {}) {
   try { L = await lists(ep); } catch { return toast("Expansive injoignable (réseau ?). Réessaie plus tard ou utilise le formulaire.", 'err'); }
   const text = `${a.zone} ${a.title} ${a.description} ${a.source}`;
   const summary = h('input', { type: 'text', value: a.title.slice(0, 150), maxlength: 190 });
-  const desc = h('textarea', { rows: 4, placeholder: 'Ce qui ne va pas, où exactement, risque…', value: opts.direct ? '' : [a.description, a.zone ? `Zone : ${a.zone}` : '', `Signalé par ${a.created_name} le ${new Date(a.created_at).toLocaleString('fr-FR')} — appli maintenance Veigy`].filter(Boolean).join('\n') });
+  const desc = h('textarea', { rows: 4, placeholder: 'Ce qui ne va pas, où exactement, risque…', value: opts.direct ? (a.description || '') : [a.description, a.zone ? `Zone : ${a.zone}` : '', `Signalé par ${a.created_name} le ${new Date(a.created_at).toLocaleString('fr-FR')} — appli maintenance Veigy`].filter(Boolean).join('\n') });
   if (opts.direct) summary.placeholder = 'Ex. : fuite sous lavabo vestiaire hommes';
   const locId = guess(L.locs, text, LOC_HINTS, 'path') || L.locs.find((x) => norm(x.path).includes('general area'))?.id;
   const loc = h('select', {}, h('option', { value: '' }, '— Choisir l\'emplacement —'), L.locs.map((x) => h('option', { value: x.id, selected: x.id === locId }, x.path)));

@@ -14,6 +14,7 @@ import { applyEcsPreset, applySemainierPreset, applyExpansiveDefaults } from './
 import * as EX from './expansive.js';
 import * as LB from './logbook.js';
 import * as JOBS from './jobs.js';
+import * as LK from './leaks.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8090);
@@ -199,6 +200,8 @@ app.get('/api/status', { preHandler: tech }, async (req) => {
 const insReading = db.prepare(`INSERT OR IGNORE INTO readings (uuid, point_id, value, min, max, out_of_range, comment, user_id, taken_at, day, slot, photo, photo_check)
   VALUES (@uuid,@point_id,@value,@min,@max,@out_of_range,@comment,@user_id,@taken_at,@day,@slot,@photo,@photo_check)`);
 const insEvent = db.prepare(`INSERT OR IGNORE INTO events (uuid, title, details, zone, start_day, end_day, start_time, end_time, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+const insLeak = db.prepare(`INSERT OR IGNORE INTO leaks (uuid, level, x, y, title, zone, description, important, photo, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+const insLeakInt = db.prepare(`INSERT OR IGNORE INTO leak_interventions (uuid, leak_id, user_id, at, important, action, resolved, photo) VALUES (?,?,?,?,?,?,?,?)`);
 const insNote = db.prepare(`INSERT OR IGNORE INTO notes (uuid, text, important, pinned_until, photo, user_id, at) VALUES (?,?,?,?,?,?,?)`);
 const insAnomaly = db.prepare(`INSERT OR IGNORE INTO anomalies (uuid, title, description, zone, priority, source, source_ref, photo, created_by, created_at)
   VALUES (@uuid,@title,@description,@zone,@priority,@source,@source_ref,@photo,@created_by,@created_at)`);
@@ -302,6 +305,25 @@ app.post('/api/sync', { preHandler: tech }, async (req) => {
         insEvent.run(e.uuid, title, str(e.details, 1000), str(e.zone, 100), sd, ed, tm(e.start_time), tm(e.end_time), uid, iso());
         accepted.push(e.uuid);
       } catch (err) { rejected.push({ uuid: e.uuid, error: err.message }); }
+    }
+    for (const l of (body.leaks || []).slice(0, 100)) {
+      try {
+        if (!uuidOk(l.uuid)) fail(400, 'uuid');
+        const x = num(l.x), y = num(l.y);
+        if (!['rdc', 'etage'].includes(l.level) || x === null || y === null || x < 0 || x > 1 || y < 0 || y > 1) fail(400, 'Position invalide');
+        if (!str(l.title)) fail(400, 'Titre manquant');
+        insLeak.run(l.uuid, l.level, x, y, str(l.title, 150), str(l.zone, 100), str(l.description, 1000), l.important ? 1 : 0, photoRef(l.photo), uid, iso(clientTime(l.created_at)));
+        accepted.push(l.uuid);
+      } catch (err) { rejected.push({ uuid: l.uuid, error: err.message }); }
+    }
+    for (const i of (body.leak_ints || []).slice(0, 200)) {
+      try {
+        if (!uuidOk(i.uuid)) fail(400, 'uuid');
+        const leak = uuidOk(i.leak_uuid) ? db.prepare('SELECT id FROM leaks WHERE uuid = ?').get(i.leak_uuid) : db.prepare('SELECT id FROM leaks WHERE id = ?').get(i.leak_id);
+        if (!leak) fail(400, 'Fuite inconnue');
+        insLeakInt.run(i.uuid, leak.id, uid, iso(clientTime(i.at)), i.important ? 1 : 0, str(i.action, 1000), i.resolved ? 1 : 0, photoRef(i.photo));
+        accepted.push(i.uuid);
+      } catch (err) { rejected.push({ uuid: i.uuid, error: err.message }); }
     }
     for (const n of (body.notes || []).slice(0, 100)) {
       try {
@@ -444,6 +466,48 @@ app.post('/api/events/:id/cancel', { preHandler: tech }, async (req) => {
   audit(req.user.id, 'intervention annulée', { id: e.id, title: e.title });
   return { ok: true };
 });
+// ------------------------------------------------------------------ fuites
+app.get('/api/leaks', { preHandler: tech }, async () => ({ ...LK.list(), plans: LK.plans() }));
+app.get('/api/leaks/:id', { preHandler: tech }, async (req) => { const l = LK.detail(req.params.id); if (!l) fail(404, 'Introuvable'); return l; });
+app.post('/api/leaks/:id/delete', { preHandler: admin }, async (req) => {
+  const r = db.prepare('UPDATE leaks SET deleted_by = ?, deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(req.user.id, iso(), req.params.id);
+  if (!r.changes) fail(404, 'Introuvable');
+  audit(req.user.id, 'fuite supprimée du plan', { id: req.params.id });
+  return { ok: true };
+});
+app.post('/api/leaks/:id/move', { preHandler: admin }, async (req) => {
+  const x = num(req.body?.x), y = num(req.body?.y);
+  if (x === null || y === null || x < 0 || x > 1 || y < 0 || y > 1) fail(400, 'Position invalide');
+  db.prepare('UPDATE leaks SET x = ?, y = ? WHERE id = ?').run(x, y, req.params.id);
+  return { ok: true };
+});
+app.get('/api/plans/:name', { preHandler: tech }, async (req, reply) => {
+  if (!LK.PLAN_NAMES.includes(req.params.name)) fail(404, 'Introuvable');
+  const f = path.join(LK.PLAN_DIR, `${req.params.name}.img`);
+  if (!fs.existsSync(f)) fail(404, 'Plan non déposé');
+  const buf = fs.readFileSync(f);
+  const type = buf[0] === 0x89 ? 'image/png' : buf.slice(8, 12).toString() === 'WEBP' ? 'image/webp' : 'image/jpeg';
+  reply.header('Cache-Control', 'private, max-age=86400').type(type);
+  return buf;
+});
+app.post('/api/admin/plans/:name', { preHandler: admin }, async (req) => {
+  if (!LK.PLAN_NAMES.includes(req.params.name)) fail(404, 'Introuvable');
+  const part = await req.file(); if (!part) fail(400, 'Aucun fichier');
+  const buf = await part.toBuffer();
+  const ok = (buf[0] === 0xff && buf[1] === 0xd8) || buf[0] === 0x89 || buf.slice(8, 12).toString() === 'WEBP';
+  if (!ok) fail(400, 'Image PNG, JPEG ou WebP attendue.');
+  fs.writeFileSync(path.join(LK.PLAN_DIR, `${req.params.name}.img`), buf);
+  audit(req.user.id, 'plan déposé', { name: req.params.name });
+  return { ok: true };
+});
+app.post('/api/admin/leak-rules', { preHandler: admin }, async (req) => {
+  for (const [k, lo, hi] of [['leak_risk_count', 2, 50], ['leak_risk_days', 1, 365], ['leak_risk_important', 1, 50]]) {
+    const v = Number(req.body?.[k]); if (!(v >= lo && v <= hi)) fail(400, 'Valeur invalide');
+    db.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').run(k, String(Math.round(v)));
+  }
+  return { ok: true };
+});
+
 // ------------------------------------------------------------------ transmissions
 app.get('/api/notes', { preHandler: tech }, async (req) => {
   const since = dayKey(addDays(now(), -30));

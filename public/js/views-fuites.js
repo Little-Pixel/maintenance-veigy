@@ -1,0 +1,152 @@
+// Registre des fuites sur les plans du club : signaler, intervenir, repérer les fuites « à risque ».
+import { h, toast, modal, api, state, enqueue, emit, fmtDateTime, isAdmin } from './core.js';
+import { kv, uuid } from './store.js';
+import { photoField, photoImg } from './views-terrain.js';
+import { sendToExpansive, expansiveAvailable } from './expansive.js';
+
+const go = (hash) => { location.hash = hash; };
+const LEVELS = { rdc: 'Rez-de-chaussée', etage: 'Étage 1' };
+// Passage plan 2D (coordonnées 0–1) → vue axonométrique (0–1), calé sur les plans fournis (repères structurels).
+const AXO = { rdc: [0.92105, 0.21486, -0.02701, -0.25755, 0.54609, 0.54347], etage: [0.77861, 0.19778, -0.01951, -0.20854, 0.5469, 0.10951] };
+const toAxo = (lv, x, y) => { const p = AXO[lv]; return [p[0] * x + p[1] * y + p[2], p[3] * x + p[4] * y + p[5]]; };
+
+async function load() {
+  let d;
+  try { d = await api('/api/leaks'); await kv.set('leaks', d); } catch { d = (await kv.get('leaks')) || { leaks: [], rules: { count: 3, days: 30, important: 2 }, plans: [] }; d.offline = true; }
+  // saisies en attente d'envoi
+  for (const q of state.queue.filter((x) => x.kind === 'leak')) d.leaks.unshift({ ...q, id: null, pending: true, n: 0, imp: 0, n_recent: 0, imp_recent: 0, resolved: false, risk: false, initials: state.me.initials, created_name: state.me.name });
+  for (const q of state.queue.filter((x) => x.kind === 'leak_int')) {
+    const l = d.leaks.find((x) => (q.leak_uuid && x.uuid === q.leak_uuid) || (q.leak_id && x.id === q.leak_id));
+    if (l) { l.n++; l.n_recent++; if (q.important) { l.imp++; l.imp_recent++; } l.resolved = !!q.resolved; l.last_at = q.at; l.last_initials = state.me.initials; l.risk = l.n_recent >= d.rules.count || l.imp_recent >= d.rules.important; }
+  }
+  return d;
+}
+const stateOf = (l) => (l.risk ? 'risk' : l.resolved ? 'ok' : 'active');
+const STATE_LABEL = { risk: 'À risque', ok: 'Réparée', active: 'Active' };
+
+function marker(l, x, y, small = false) {
+  return h('button', { class: `leak ${stateOf(l)} ${small ? 'small' : ''} ${l.pending ? 'pending' : ''}`, style: { left: `${x * 100}%`, top: `${y * 100}%` }, title: l.title,
+    onclick: (e) => { e.stopPropagation(); leakPanel(l); } }, l.n ? h('span', {}, l.n) : null);
+}
+
+async function createAt(level, x, y) {
+  let photo = null;
+  const title = h('input', { type: 'text', placeholder: 'Ex. : fuite plafond douches hommes', maxlength: 150 });
+  const zone = h('input', { type: 'text', placeholder: 'Local / repère (facultatif)' });
+  const desc = h('textarea', { rows: 2, placeholder: 'Constat : goutte à goutte, flaque, tache au plafond…' });
+  const imp = h('input', { type: 'checkbox' });
+  const ok = await modal(`Nouvelle fuite — ${LEVELS[level]}`, h('div', { class: 'form' },
+    h('label', {}, 'Fuite', title), h('label', {}, 'Zone', zone), h('label', {}, 'Constat', desc),
+    h('label', { class: 'check' }, imp, ' Fuite importante'), photoField((id) => { photo = id; })),
+  [{ label: 'Annuler', class: 'ghost', value: false }, { label: 'Enregistrer', onclick: () => { if (!title.value.trim()) { toast('Décris la fuite en une ligne.', 'err'); return false; } return true; } }]);
+  if (!ok) return;
+  await enqueue({ kind: 'leak', uuid: uuid(), level, x: Math.round(x * 10000) / 10000, y: Math.round(y * 10000) / 10000, title: title.value.trim(), zone: zone.value.trim(),
+    description: desc.value.trim(), important: imp.checked, photo, created_at: new Date().toISOString() });
+  toast('Fuite ajoutée au plan', 'ok');
+  emit('route');
+}
+
+async function intervene(l) {
+  let photo = null;
+  const action = h('textarea', { rows: 3, placeholder: 'Ce qui a été fait : serpillière, resserrage, joint changé, seau posé…' });
+  const imp = h('input', { type: 'checkbox' }), res = h('input', { type: 'checkbox' });
+  const ok = await modal(`Intervention — ${l.title}`, h('div', { class: 'form' },
+    h('p', { class: 'muted small' }, `${state.me.name} (${state.me.initials}) · ${new Date().toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })} — enregistrés automatiquement.`),
+    h('label', {}, 'Action réalisée', action),
+    h('label', { class: 'check' }, imp, ' Fuite importante (volume, risque de chute, dégâts)'),
+    h('label', { class: 'check' }, res, ' Fuite réparée / stoppée'),
+    photoField((id) => { photo = id; })),
+  [{ label: 'Annuler', class: 'ghost', value: false }, { label: "Enregistrer l'intervention", value: true }]);
+  if (!ok) return;
+  await enqueue({ kind: 'leak_int', uuid: uuid(), leak_id: l.id || null, leak_uuid: l.uuid, at: new Date().toISOString(), important: imp.checked, action: action.value.trim(), resolved: res.checked, photo });
+  toast('Intervention enregistrée', 'ok');
+  emit('route');
+}
+
+async function leakPanel(l) {
+  let d = l;
+  if (l.id) { try { d = { ...l, ...(await api(`/api/leaks/${l.id}`)) }; } catch { /* hors ligne : résumé seulement */ } }
+  const st = stateOf(l);
+  const res = await modal(l.title, h('div', {},
+    h('p', {}, h('span', { class: `leak-badge ${st}` }, STATE_LABEL[st]), ` ${LEVELS[l.level]}${l.zone ? ' · ' + l.zone : ''}`),
+    h('div', { class: 'leak-stats' },
+      h('div', {}, h('b', {}, l.n), h('small', {}, 'interventions')), h('div', {}, h('b', {}, l.n_recent), h('small', {}, 'sur 30 j')), h('div', {}, h('b', {}, l.imp), h('small', {}, 'importantes'))),
+    l.risk ? h('p', { class: 'notice bad' }, '⚠️ Fuite à risque : interventions trop fréquentes. Une réparation de fond (OT Expansive) est à prévoir.') : null,
+    h('p', { class: 'muted small' }, `Signalée par ${l.created_name || l.initials} le ${fmtDateTime(l.created_at)}${l.important ? ' · importante' : ''}${l.pending ? ' · en attente d\'envoi' : ''}`),
+    l.description ? h('p', { class: 'pre' }, l.description) : null, photoImg(d.photo),
+    d.interventions?.length ? h('div', {}, h('h3', {}, 'Interventions'), d.interventions.map((i) => h('div', { class: `line ${i.important ? 'imp' : ''}` },
+      h('b', {}, `${fmtDateTime(i.at)} · ${i.initials}`), i.important ? h('span', { class: 'prio haute' }, 'importante') : null, i.resolved ? h('span', { class: 'badge done' }, 'réparée') : null,
+      i.action ? h('div', { class: 'small pre' }, i.action) : null, photoImg(i.photo)))) : null),
+  [isAdmin() && l.id ? { label: 'Supprimer du plan', class: 'ghost danger', value: 'del' } : null,
+    expansiveAvailable() && l.id ? { label: 'OT Expansive', class: 'ghost', value: 'ot' } : null,
+    { label: '💧 Intervenir', value: 'int' }].filter(Boolean));
+  if (res === 'int') return intervene(l);
+  if (res === 'ot') return sendToExpansive({ id: null, title: `Fuite : ${l.title}`, description: `${l.description}\nFuite ${l.risk ? 'À RISQUE — ' : ''}${l.n} intervention(s) dont ${l.imp} importante(s).`, zone: `${LEVELS[l.level]} ${l.zone}`, priority: l.risk ? 'haute' : 'normale', created_name: state.me.name, created_at: new Date().toISOString() }, { direct: true, photoField });
+  if (res === 'del') {
+    if (!(await modal('Supprimer la fuite', h('p', {}, `Retirer « ${l.title} » du plan ? Son historique reste dans l'export Excel.`), [{ label: 'Annuler', class: 'ghost', value: false }, { label: 'Supprimer', class: 'danger', value: true }]))) return;
+    try { await api(`/api/leaks/${l.id}/delete`, { method: 'POST', body: {} }); toast('Fuite retirée du plan', 'ok'); emit('route'); } catch (e) { toast(e.message, 'err'); }
+  }
+}
+
+function legend(d) {
+  return h('div', { class: 'leak-legend' },
+    h('span', {}, h('i', { class: 'leak active' }), 'Active'), h('span', {}, h('i', { class: 'leak risk' }), 'À risque'), h('span', {}, h('i', { class: 'leak ok' }), 'Réparée'),
+    h('small', { class: 'muted' }, `À risque : ≥ ${d.rules.count} interventions ou ≥ ${d.rules.important} importantes en ${d.rules.days} j. Le chiffre = nombre d'interventions.`));
+}
+
+export async function viewFuites(params) {
+  const d = await load();
+  const tab = params.get('v') || 'axo';
+  const showOk = params.get('ok') === '1';
+  const visible = d.leaks.filter((l) => showOk || !l.resolved || l.risk);
+  const hasPlan = (n) => (d.plans || []).includes(n);
+  const counts = (lv) => { const a = d.leaks.filter((l) => l.level === lv && (!l.resolved || l.risk)); return `${a.length} active(s)${a.filter((l) => l.risk).length ? ` · ${a.filter((l) => l.risk).length} à risque` : ''}`; };
+  const tabs = h('div', { class: 'tabs' }, [['axo', 'Vue 3D'], ['rdc', 'RDC'], ['etage', 'Étage 1'], ['liste', 'Liste']].map(([k, lbl]) => h('a', { class: tab === k ? 'on' : '', href: `#/fuites?v=${k}${showOk ? '&ok=1' : ''}` }, lbl)));
+  const toggle = h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: showOk, onchange: (e) => go(`#/fuites?v=${tab}${e.target.checked ? '&ok=1' : ''}`) }), ' Afficher les fuites réparées');
+  let body;
+  if (!d.plans?.length && tab !== 'liste') body = h('p', { class: 'empty' }, isAdmin() ? 'Dépose les plans du club dans Admin › Réglages › Plans.' : "Les plans du club n'ont pas encore été déposés par un administrateur.");
+  else if (tab === 'axo') {
+    body = hasPlan('axo') ? h('div', {},
+      h('div', { class: 'plan-wrap' }, h('div', { class: 'plan axo' }, h('img', { src: '/api/plans/axo', alt: 'Vue axonométrique du club', draggable: false }),
+        visible.map((l) => { const [u, v] = toAxo(l.level, l.x, l.y); return marker(l, u, v, true); }),
+        h('a', { class: 'axo-label et', href: '#/fuites?v=etage' }, `ÉTAGE 1 › ${counts('etage')}`), h('a', { class: 'axo-label rdc', href: '#/fuites?v=rdc' }, `RDC › ${counts('rdc')}`))),
+      h('p', { class: 'muted small' }, 'Touche une fuite pour intervenir, ou un niveau pour ouvrir son plan et signaler une nouvelle fuite.'))
+      : h('p', { class: 'empty' }, 'Vue 3D non déposée.');
+  } else if (tab === 'rdc' || tab === 'etage') {
+    let creating = false;
+    const zoomKey = `plan-zoom-${tab}`;
+    const plan = h('div', { class: 'plan', style: { width: `${(Number(sessionStorage.getItem(zoomKey)) || 1) * 100}%` } },
+      h('img', { src: `/api/plans/${tab}`, alt: `Plan ${LEVELS[tab]}`, draggable: false }),
+      visible.filter((l) => l.level === tab).map((l) => marker(l, l.x, l.y)));
+    const hint = h('div', { class: 'create-hint hidden' }, '👆 Touche l\'emplacement de la fuite sur le plan', h('button', { class: 'link', onclick: (e) => { e.stopPropagation(); creating = false; hint.classList.add('hidden'); plan.classList.remove('creating'); } }, 'annuler'));
+    plan.addEventListener('click', (e) => {
+      if (!creating) return;
+      const r = plan.getBoundingClientRect();
+      const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+      creating = false; hint.classList.add('hidden'); plan.classList.remove('creating');
+      createAt(tab, x, y);
+    });
+    const zoom = (k) => { const z = Math.min(4, Math.max(1, (Number(sessionStorage.getItem(zoomKey)) || 1) * k)); sessionStorage.setItem(zoomKey, z); plan.style.width = `${z * 100}%`; };
+    body = hasPlan(tab) ? h('div', {},
+      h('div', { class: 'row-btns' },
+        h('button', { class: 'btn', onclick: () => { creating = true; hint.classList.remove('hidden'); plan.classList.add('creating'); } }, '＋ Signaler une fuite'),
+        h('button', { class: 'btn small ghost', onclick: () => zoom(1.5), 'aria-label': 'Zoom avant' }, '＋'), h('button', { class: 'btn small ghost', onclick: () => zoom(1 / 1.5), 'aria-label': 'Zoom arrière' }, '－')),
+      hint, h('div', { class: 'plan-wrap' }, plan))
+      : h('p', { class: 'empty' }, `Plan ${LEVELS[tab]} non déposé.`);
+  } else {
+    const rows = d.leaks.slice().sort((a, b) => (b.risk - a.risk) || ((a.resolved ? 1 : 0) - (b.resolved ? 1 : 0)) || String(b.last_at || b.created_at).localeCompare(String(a.last_at || a.created_at)));
+    body = rows.length ? rows.filter((l) => showOk || !l.resolved || l.risk).map((l) => h('button', { class: `anom leak-row ${stateOf(l)}`, onclick: () => leakPanel(l) },
+      h('div', {}, h('span', { class: `leak-badge ${stateOf(l)}` }, STATE_LABEL[stateOf(l)]), h('b', {}, l.title)),
+      h('small', {}, `${LEVELS[l.level]}${l.zone ? ' · ' + l.zone : ''} · ${l.n} intervention(s), ${l.n_recent} sur 30 j, ${l.imp} importante(s)${l.last_at ? ` · dernière ${fmtDateTime(l.last_at)} ${l.last_initials}` : ''}`)))
+      : h('p', { class: 'empty' }, 'Aucune fuite enregistrée.');
+  }
+  const totals = { active: d.leaks.filter((l) => !l.resolved && !l.risk).length, risk: d.leaks.filter((l) => l.risk).length, month: d.leaks.reduce((s, l) => s + l.n_recent, 0) };
+  return h('div', { class: 'view wide' },
+    h('div', { class: 'view-head' }, h('h2', {}, 'Registre des fuites'), toggle),
+    d.offline ? h('p', { class: 'notice' }, 'Hors connexion : données de la dernière synchronisation.') : null,
+    h('div', { class: 'stats' },
+      h('div', { class: `stat ${totals.risk ? 'bad' : 'good'}` }, h('b', {}, totals.risk), h('span', {}, 'à risque')),
+      h('div', { class: 'stat warn' }, h('b', {}, totals.active), h('span', {}, 'actives')),
+      h('div', { class: 'stat' }, h('b', {}, totals.month), h('span', {}, `interventions (${d.rules.days} j)`))),
+    tabs, body, tab !== 'liste' ? legend(d) : null);
+}

@@ -5,6 +5,7 @@ import * as P from './views-pilotage.js';
 import * as S from './views-semainier.js';
 import * as O from './views-ot.js';
 import * as N from './views-notes.js';
+import * as F from './views-fuites.js';
 
 const app = $('#app');
 
@@ -48,6 +49,7 @@ const NAV = [
   ['#/', '🏠', 'Accueil', () => true],
   ['#/releves', '🌡️', 'Relevés', () => true],
   ['#/semainier', '📋', 'Semainier', () => true],
+  ['#/fuites', '💧', 'Fuites', () => true],
   ['#/notes', '📣', 'Transmis.', () => true],
   ['#/anomalies', '🔧', 'OT', () => true],
   ['#/rondes', '✅', 'Rondes', () => true, 'desk'],
@@ -92,6 +94,7 @@ async function route() {
     const [a, b] = seg;
     if (!a) view = await T.viewHome();
     else if (a === 'notes') view = await N.viewNotes();
+    else if (a === 'fuites') view = await F.viewFuites(params);
     else if (a === 'releves') view = b ? await T.viewReading(b, params) : T.viewPoints(params);
     else if (a === 'historique') view = await T.viewHistory(params);
     else if (a === 'rondes') view = b ? await T.viewRun(b, params) : T.viewChecklists();

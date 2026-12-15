@@ -125,6 +125,20 @@ export async function exportXlsx(from, to) {
     for (const v of visas) { const r = vs.addRow({ week: v.week, kind: v.kind === 'hs' ? 'H&S Manager' : 'Responsable maintenance', name: v.name, at: fmtDate(v.at) }); r.getCell('at').numFmt = 'dd/mm/yyyy hh:mm'; }
   }
 
+  // 4b. Fuites (registre + interventions sur la période)
+  const LV = { rdc: 'RDC', etage: 'Étage 1' };
+  const leaks = db.prepare(`SELECT l.*, u.name created_name, (SELECT COUNT(*) FROM leak_interventions i WHERE i.leak_id = l.id) n,
+    (SELECT COUNT(*) FROM leak_interventions i WHERE i.leak_id = l.id AND i.important = 1) imp FROM leaks l JOIN users u ON u.id = l.created_by ORDER BY l.created_at`).all();
+  if (leaks.length) {
+    const fs1 = sheet(wb, 'Fuites', [{ header: 'N°', key: 'id', width: 6 }, { header: 'Niveau', key: 'lv', width: 9 }, { header: 'Fuite', key: 'title', width: 34 }, { header: 'Zone', key: 'zone', width: 18 },
+      { header: 'Signalée le', key: 'at', width: 18 }, { header: 'Par', key: 'by', width: 18 }, { header: 'Interventions', key: 'n', width: 13 }, { header: 'Dont importantes', key: 'imp', width: 15 }, { header: 'Supprimée', key: 'del', width: 12 }]);
+    for (const l of leaks) { const r = fs1.addRow({ id: l.id, lv: LV[l.level], title: l.title, zone: l.zone, at: fmtDate(l.created_at), by: l.created_name, n: l.n, imp: l.imp, del: l.deleted_at ? 'oui' : '' }); r.getCell('at').numFmt = 'dd/mm/yyyy hh:mm'; }
+    const ints = db.prepare(`SELECT i.*, l.title, l.level, u.name FROM leak_interventions i JOIN leaks l ON l.id = i.leak_id JOIN users u ON u.id = i.user_id WHERE substr(i.at,1,10) BETWEEN ? AND ? ORDER BY i.at`).all(from, to);
+    const fs2 = sheet(wb, 'Interventions fuites', [{ header: 'Date et heure', key: 'at', width: 18 }, { header: 'Fuite', key: 'title', width: 34 }, { header: 'Niveau', key: 'lv', width: 9 },
+      { header: 'Intervenant', key: 'name', width: 18 }, { header: 'Importante', key: 'imp', width: 11 }, { header: 'Réparée', key: 'res', width: 9 }, { header: 'Action', key: 'action', width: 50 }]);
+    for (const i of ints) { const r = fs2.addRow({ at: fmtDate(i.at), title: i.title, lv: LV[i.level], name: i.name, imp: i.important ? 'OUI' : '', res: i.resolved ? 'oui' : '', action: i.action }); r.getCell('at').numFmt = 'dd/mm/yyyy hh:mm'; if (i.important) r.getCell('imp').fill = BAD; }
+  }
+
   // 5. Anomalies (créées sur la période ou encore ouvertes)
   const an = db.prepare(`SELECT a.*, u.name created_name, c.name closed_name, m.name visa_name FROM anomalies a JOIN users u ON u.id = a.created_by LEFT JOIN users c ON c.id = a.closed_by LEFT JOIN users m ON m.id = a.mod_visa_by
     WHERE substr(a.created_at,1,10) BETWEEN ? AND ? OR a.status <> 'clôturée' ORDER BY a.created_at`).all(from, to);

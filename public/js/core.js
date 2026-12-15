@@ -117,7 +117,7 @@ export async function sync() {
       await photos.markUploaded(p.uuid);
     }
     const q = await outbox.all();
-    const body = { readings: q.filter((x) => x.kind === 'reading'), runs: q.filter((x) => x.kind === 'run'), anomalies: q.filter((x) => x.kind === 'anomaly'), tasks: q.filter((x) => x.kind === 'task'), infos: q.filter((x) => x.kind === 'info'), events: q.filter((x) => x.kind === 'event'), notes: q.filter((x) => x.kind === 'note') };
+    const body = { readings: q.filter((x) => x.kind === 'reading'), runs: q.filter((x) => x.kind === 'run'), anomalies: q.filter((x) => x.kind === 'anomaly'), tasks: q.filter((x) => x.kind === 'task'), infos: q.filter((x) => x.kind === 'info'), events: q.filter((x) => x.kind === 'event'), notes: q.filter((x) => x.kind === 'note'), leaks: q.filter((x) => x.kind === 'leak'), leak_ints: q.filter((x) => x.kind === 'leak_int') };
     const r = await api('/api/sync', { method: 'POST', body });
     await outbox.remove(r.accepted);
     for (const rej of r.rejected) {

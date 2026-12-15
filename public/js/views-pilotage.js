@@ -363,7 +363,8 @@ async function adminSettings() {
       try { const r = await api('/api/admin/logbook-template', { method: 'POST', form: fd }); toast(`Modèle ${r.year} enregistré`, 'ok'); emit('route'); } catch (e) { toast(e.message, 'err'); }
     } }, 'Déposer le modèle'));
   const mail = await mailSettingsCard();
-  return h('div', {}, tpl, mail, h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Expansive (OT)'),
+  const plansCard = await plansSettingsCard();
+  return h('div', {}, tpl, plansCard, mail, h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Expansive (OT)'),
     h('label', {}, 'Lien du formulaire de création d\'OT (sans connexion)', form),
     h('label', {}, 'Lien de connexion pour le suivi', login),
     h('label', {}, "E-mail du demandeur pour les OT envoyés depuis l'appli (reçoit les n° d'OT)", email),
@@ -371,6 +372,27 @@ async function adminSettings() {
     h('button', { class: 'btn', onclick: async () => {
       try { await api('/api/admin/settings', { method: 'POST', body: { expansive_form_url: form.value.trim(), expansive_login_url: login.value.trim(), expansive_email: email.value.trim() } }); toast('Réglages enregistrés', 'ok'); emit('config'); } catch (e) { toast(e.message, 'err'); }
     } }, 'Enregistrer')));
+}
+async function plansSettingsCard() {
+  let d = { plans: [], rules: { count: 3, days: 30, important: 2 } };
+  try { d = await api('/api/leaks'); } catch { /* */ }
+  const up = (name, label) => {
+    const f = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+    return h('div', { class: 'row' }, h('label', { class: 'grow' }, `${label} ${d.plans.includes(name) ? '✓ déposé' : '— manquant'}`, f),
+      h('button', { class: 'btn small', onclick: async () => {
+        if (!f.files[0]) return toast('Choisis le fichier', 'err');
+        const fd = new FormData(); fd.append('file', f.files[0]);
+        try { await api(`/api/admin/plans/${name}`, { method: 'POST', form: fd }); toast('Plan enregistré', 'ok'); emit('route'); } catch (e) { toast(e.message, 'err'); }
+      } }, 'Déposer'));
+  };
+  const c = h('input', { type: 'number', min: 2, value: d.rules.count, style: { width: '5em' } }), dd = h('input', { type: 'number', min: 1, value: d.rules.days, style: { width: '5em' } }), im = h('input', { type: 'number', min: 1, value: d.rules.important, style: { width: '5em' } });
+  return h('div', { class: 'card form', style: { maxWidth: '720px' } }, h('h3', {}, 'Plans du club (registre des fuites)'),
+    h('p', { class: 'muted small' }, 'Les 3 images fournies (plan_rdc, plan_etage, plan_vue3d). Utilise ces fichiers-là : les fuites de la vue 3D sont positionnées d\'après eux.'),
+    up('rdc', 'Plan RDC'), up('etage', 'Plan étage 1'), up('axo', 'Vue 3D (axonométrique)'),
+    h('div', { class: 'label' }, 'Fuite « à risque » si, sur', h('div', { class: 'row' }, h('label', {}, 'jours', dd), h('label', {}, 'interventions ≥', c), h('label', {}, 'ou importantes ≥', im))),
+    h('button', { class: 'btn small', onclick: async () => {
+      try { await api('/api/admin/leak-rules', { method: 'POST', body: { leak_risk_count: c.value, leak_risk_days: dd.value, leak_risk_important: im.value } }); toast('Règle enregistrée', 'ok'); } catch (e) { toast(e.message, 'err'); }
+    } }, 'Enregistrer la règle'));
 }
 async function mailSettingsCard() {
   const { settings: m, log } = await api('/api/admin/mail');
