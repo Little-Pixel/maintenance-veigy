@@ -201,7 +201,7 @@ const insReading = db.prepare(`INSERT OR IGNORE INTO readings (uuid, point_id, v
   VALUES (@uuid,@point_id,@value,@min,@max,@out_of_range,@comment,@user_id,@taken_at,@day,@slot,@photo,@photo_check)`);
 const insEvent = db.prepare(`INSERT OR IGNORE INTO events (uuid, title, details, zone, start_day, end_day, start_time, end_time, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`);
 const insLeak = db.prepare(`INSERT OR IGNORE INTO leaks (uuid, level, x, y, title, zone, description, important, photo, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
-const insLeakInt = db.prepare(`INSERT OR IGNORE INTO leak_interventions (uuid, leak_id, user_id, at, important, action, resolved, photo) VALUES (?,?,?,?,?,?,?,?)`);
+const insLeakInt = db.prepare(`INSERT OR IGNORE INTO leak_interventions (uuid, leak_id, user_id, at, important, action, resolved, photo, tray_emptied) VALUES (?,?,?,?,?,?,?,?,?)`);
 const insNote = db.prepare(`INSERT OR IGNORE INTO notes (uuid, text, important, pinned_until, photo, user_id, at) VALUES (?,?,?,?,?,?,?)`);
 const insAnomaly = db.prepare(`INSERT OR IGNORE INTO anomalies (uuid, title, description, zone, priority, source, source_ref, photo, created_by, created_at)
   VALUES (@uuid,@title,@description,@zone,@priority,@source,@source_ref,@photo,@created_by,@created_at)`);
@@ -321,7 +321,7 @@ app.post('/api/sync', { preHandler: tech }, async (req) => {
         if (!uuidOk(i.uuid)) fail(400, 'uuid');
         const leak = uuidOk(i.leak_uuid) ? db.prepare('SELECT id FROM leaks WHERE uuid = ?').get(i.leak_uuid) : db.prepare('SELECT id FROM leaks WHERE id = ?').get(i.leak_id);
         if (!leak) fail(400, 'Fuite inconnue');
-        insLeakInt.run(i.uuid, leak.id, uid, iso(clientTime(i.at)), i.important ? 1 : 0, str(i.action, 1000), i.resolved ? 1 : 0, photoRef(i.photo));
+        insLeakInt.run(i.uuid, leak.id, uid, iso(clientTime(i.at)), i.important ? 1 : 0, str(i.action, 1000), i.resolved ? 1 : 0, photoRef(i.photo), i.tray_emptied ? 1 : 0);
         accepted.push(i.uuid);
       } catch (err) { rejected.push({ uuid: i.uuid, error: err.message }); }
     }

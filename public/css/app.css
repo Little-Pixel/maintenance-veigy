@@ -258,7 +258,7 @@ button.anom.prio-urgente { border-left-color: var(--bad); } button.anom.prio-hau
 .leak-legend i.leak { position: static; transform: none; display: inline-block; width: 14px; height: 14px; margin-right: .3rem; vertical-align: -2px; animation: none; }
 .leak-badge { display: inline-block; font-size: .72rem; font-weight: 800; text-transform: uppercase; padding: .15rem .45rem; border-radius: 6px; color: #fff; background: #1f78b4; margin-right: .3rem; }
 .leak-badge.risk { background: var(--bad); } .leak-badge.ok { background: var(--good); }
-.leak-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; margin: .5rem 0; text-align: center; }
+.leak-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: .4rem; margin: .5rem 0; text-align: center; }
 .leak-stats div { background: var(--bg); border-radius: 8px; padding: .4rem; } .leak-stats b { display: block; font-size: 1.3rem; } .leak-stats small { color: var(--muted); }
 .notice.bad { background: var(--bad-bg); color: var(--bad); font-weight: 600; }
 .line.imp { background: var(--bad-bg); }

@@ -135,8 +135,8 @@ export async function exportXlsx(from, to) {
     for (const l of leaks) { const r = fs1.addRow({ id: l.id, lv: LV[l.level], title: l.title, zone: l.zone, at: fmtDate(l.created_at), by: l.created_name, n: l.n, imp: l.imp, del: l.deleted_at ? 'oui' : '' }); r.getCell('at').numFmt = 'dd/mm/yyyy hh:mm'; }
     const ints = db.prepare(`SELECT i.*, l.title, l.level, u.name FROM leak_interventions i JOIN leaks l ON l.id = i.leak_id JOIN users u ON u.id = i.user_id WHERE substr(i.at,1,10) BETWEEN ? AND ? ORDER BY i.at`).all(from, to);
     const fs2 = sheet(wb, 'Interventions fuites', [{ header: 'Date et heure', key: 'at', width: 18 }, { header: 'Fuite', key: 'title', width: 34 }, { header: 'Niveau', key: 'lv', width: 9 },
-      { header: 'Intervenant', key: 'name', width: 18 }, { header: 'Importante', key: 'imp', width: 11 }, { header: 'Réparée', key: 'res', width: 9 }, { header: 'Action', key: 'action', width: 50 }]);
-    for (const i of ints) { const r = fs2.addRow({ at: fmtDate(i.at), title: i.title, lv: LV[i.level], name: i.name, imp: i.important ? 'OUI' : '', res: i.resolved ? 'oui' : '', action: i.action }); r.getCell('at').numFmt = 'dd/mm/yyyy hh:mm'; if (i.important) r.getCell('imp').fill = BAD; }
+      { header: 'Intervenant', key: 'name', width: 18 }, { header: 'Importante', key: 'imp', width: 11 }, { header: 'Bac vidé', key: 'tray', width: 9 }, { header: 'Réparée', key: 'res', width: 9 }, { header: 'Action', key: 'action', width: 50 }]);
+    for (const i of ints) { const r = fs2.addRow({ at: fmtDate(i.at), title: i.title, lv: LV[i.level], name: i.name, imp: i.important ? 'OUI' : '', tray: i.tray_emptied ? 'oui' : '', res: i.resolved ? 'oui' : '', action: i.action }); r.getCell('at').numFmt = 'dd/mm/yyyy hh:mm'; if (i.important) r.getCell('imp').fill = BAD; }
   }
 
   // 5. Anomalies (créées sur la période ou encore ouvertes)

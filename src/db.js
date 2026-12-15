@@ -236,6 +236,7 @@ CREATE TABLE IF NOT EXISTS leak_interventions (
 );
 CREATE INDEX IF NOT EXISTS leak_int_leak ON leak_interventions(leak_id, at);
 `);
+if (!cols('leak_interventions').includes('tray_emptied')) db.exec('ALTER TABLE leak_interventions ADD COLUMN tray_emptied INTEGER NOT NULL DEFAULT 0');
 // Semainier : tâches planifiées par jour de semaine, cochées avec initiales + heure.
 db.exec(`
 CREATE TABLE IF NOT EXISTS week_tasks (
