@@ -13,7 +13,7 @@ chmod 600 "$OUT/maintenance-$STAMP.tar.gz"; rm -rf "$TMP"
 find "$OUT" -name 'maintenance-*.tar.gz' -mtime +30 -delete
 echo "$OUT/maintenance-$STAMP.tar.gz"
 if [ "${1:-}" = "--lien" ]; then
-  HOST="$(grep -A1 '# maintenance-veigy' /etc/caddy/Caddyfile | tail -1 | awk '{print $1}')"
+  HOST="$(grep -A1 '# maintenance-veigy' /etc/caddy/Caddyfile | tail -1 | awk '{print $1}' | tr -d ',')"
   TOKEN="dl-$(head -c 18 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9')"
   install -m 644 "$OUT/maintenance-$STAMP.tar.gz" "$DATA/$TOKEN.tar.gz"; chown maint "$DATA/$TOKEN.tar.gz"
   systemd-run --quiet --on-active=30min /bin/rm -f "$DATA/$TOKEN.tar.gz"
